@@ -119,6 +119,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
 
   const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length === 2 && pinchRef.current && pinchRef.current.startDist > 0) {
+      e.preventDefault();
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const dist = Math.hypot(dx, dy);
@@ -601,6 +602,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
+            style={{ touchAction: "pan-x pan-y" }}
             className="overflow-x-auto overscroll-x-contain"
           >
             <div

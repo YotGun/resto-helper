@@ -12,7 +12,6 @@ import {
   SESSION_COOKIE_NAME,
   verifyPattern,
   verifySessionToken,
-  verifyTurnstileToken,
 } from "../auth";
 import { getSetting, setSetting } from "../seed";
 
@@ -26,8 +25,8 @@ authRoutes.get("/status", async (c) => {
 
   return c.json({
     authenticated,
-    turnstileSiteKey: c.env.TURNSTILE_SITE_KEY || "",
-    turnstileRequired: Boolean(c.env.TURNSTILE_SECRET_KEY),
+    turnstileSiteKey: "",
+    turnstileRequired: false,
   });
 });
 
@@ -49,15 +48,6 @@ authRoutes.post("/login", async (c) => {
     body = await c.req.json();
   } catch {
     return c.json({ error: "Invalid request body" }, 400);
-  }
-
-  const turnstileOk = await verifyTurnstileToken(
-    body.turnstileToken,
-    c.env.TURNSTILE_SECRET_KEY,
-    ip
-  );
-  if (!turnstileOk) {
-    return c.json({ error: "Bot verification failed. Please retry." }, 403);
   }
 
   const normalized = normalizePattern(body.pattern);
