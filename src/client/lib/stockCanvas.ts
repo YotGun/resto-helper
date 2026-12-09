@@ -257,8 +257,8 @@ export function renderStockToCanvas(
         ctx.stroke();
 
         // Count pill on the right
-        const qtyStr = String(item.quantity);
-        const badgeW = Math.max(54, qtyStr.length * 14 + 26);
+        const qtyStr = String(Math.round(item.quantity * 100) / 100);
+        const badgeW = Math.max(58, qtyStr.length * 13 + 26);
         const badgeH = 32;
         const badgeX = startX + colW - badgeW - 8;
         const badgeY = y + (rowH - badgeH) / 2;

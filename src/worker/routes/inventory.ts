@@ -6,6 +6,12 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const MAX_IMAGE_LEN = 260_000; // ~190KB compressed thumbnail data URL
 
+function sanitizeNumber(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n * 100) / 100;
+}
+
 function sanitizeImageData(raw: unknown): string | null {
   if (raw === undefined || raw === null) return "";
   if (typeof raw !== "string") return null;
@@ -145,7 +151,7 @@ inventoryRoutes.post("/drinks", async (c) => {
       ? Number(body.category_id)
       : null;
   const sku = (body.sku ?? "").trim().slice(0, 30);
-  const threshold = Math.max(0, Math.round(Number(body.low_stock_threshold ?? 0)));
+  const threshold = sanitizeNumber(body.low_stock_threshold ?? 0);
   const imageData = sanitizeImageData(body.image_data);
   if (imageData === null) {
     return c.json({ error: "Image is invalid or too large." }, 400);
@@ -228,7 +234,7 @@ inventoryRoutes.patch("/drinks/:id", async (c) => {
   const sku = body.sku !== undefined ? body.sku.trim().slice(0, 30) : existing.sku;
   const threshold =
     body.low_stock_threshold !== undefined
-      ? Math.max(0, Math.round(Number(body.low_stock_threshold)))
+      ? sanitizeNumber(body.low_stock_threshold)
       : existing.low_stock_threshold;
 
   let imageData = existing.image_data;
@@ -301,7 +307,7 @@ inventoryRoutes.get("/sessions", async (c) => {
   const res = await c.env.DB.prepare(
     `SELECT id, count_date, note, created_at
      FROM stock_sessions
-     ORDER BY count_date DESC`
+     ORDER BY count_date DESC, id DESC`
   ).all();
   return c.json({ sessions: res.results ?? [] });
 });
@@ -320,23 +326,14 @@ inventoryRoutes.post("/sessions", async (c) => {
   }
   const note = (body.note ?? "").trim().slice(0, 120);
 
-  try {
-    const session = await c.env.DB.prepare(
-      `INSERT INTO stock_sessions (count_date, note)
-       VALUES (?, ?)
-       RETURNING id, count_date, note, created_at`
-    )
-      .bind(countDate, note)
-      .first();
-    return c.json({ session }, 201);
-  } catch {
-    const existing = await c.env.DB.prepare(
-      "SELECT id, count_date, note, created_at FROM stock_sessions WHERE count_date = ?"
-    )
-      .bind(countDate)
-      .first();
-    return c.json({ session: existing, alreadyExists: true }, 200);
-  }
+  const session = await c.env.DB.prepare(
+    `INSERT INTO stock_sessions (count_date, note)
+     VALUES (?, ?)
+     RETURNING id, count_date, note, created_at`
+  )
+    .bind(countDate, note)
+    .first();
+  return c.json({ session }, 201);
 });
 
 inventoryRoutes.delete("/sessions/:id", async (c) => {
@@ -410,8 +407,9 @@ inventoryRoutes.put("/sessions/:id/counts", async (c) => {
   const stmts: D1PreparedStatement[] = [];
   for (const entry of body.counts) {
     const drinkId = Number(entry.drink_id);
-    const qty = Math.max(0, Math.round(Number(entry.quantity)));
-    if (!Number.isInteger(drinkId) || !Number.isFinite(qty)) continue;
+    const rawQty = Number(entry.quantity);
+    if (!Number.isInteger(drinkId) || !Number.isFinite(rawQty)) continue;
+    const qty = sanitizeNumber(rawQty);
     stmts.push(
       c.env.DB.prepare(
         `INSERT INTO stock_counts (session_id, drink_id, quantity, updated_at)

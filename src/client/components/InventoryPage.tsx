@@ -20,6 +20,10 @@ import type { DrinkCategory, StockCountItem, StockSession } from "../types";
 import { formatIsoDate, parseIsoDate } from "../lib/dates";
 import { StockExportModal } from "./StockExportModal";
 
+function formatQty(qty: number): string {
+  return String(Math.round(qty * 100) / 100);
+}
+
 function formatSessionDateLabel(iso: string): string {
   const dt = parseIsoDate(iso);
   return dt.toLocaleDateString("en-US", {
@@ -49,6 +53,8 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
   const [copiedOrder, setCopiedOrder] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  // Active string draft while typing decimals (e.g. "2.") so the decimal point never gets eaten
+  const [editingInput, setEditingInput] = useState<{ drinkId: number; value: string } | null>(null);
 
   // New Count Day modal
   const [newDayModal, setNewDayModal] = useState(false);
@@ -201,8 +207,30 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
     activeIndex >= 0 && activeIndex < sessions.length - 1 ? sessions[activeIndex + 1] : null;
   const newerSession = activeIndex > 0 ? sessions[activeIndex - 1] : null;
 
+  // Label duplicate dates clearly as (#1), (#2), etc. in chronological order
+  const sessionLabels = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const s of sessions) {
+      totals.set(s.count_date, (totals.get(s.count_date) ?? 0) + 1);
+    }
+    const chronological = [...sessions].sort(
+      (a, b) => a.count_date.localeCompare(b.count_date) || a.id - b.id
+    );
+    const seen = new Map<string, number>();
+    const map = new Map<number, string>();
+    for (const s of chronological) {
+      const idx = (seen.get(s.count_date) ?? 0) + 1;
+      seen.set(s.count_date, idx);
+      const base = formatSessionDateLabel(s.count_date);
+      const dupSuffix = (totals.get(s.count_date) ?? 0) > 1 ? ` (#${idx})` : "";
+      const noteSuffix = s.note ? ` — ${s.note}` : "";
+      map.set(s.id, `${base}${dupSuffix}${noteSuffix}`);
+    }
+    return map;
+  }, [sessions]);
+
   const setItemQuantity = (drinkId: number, nextQty: number) => {
-    const cleanQty = Math.max(0, Math.round(nextQty));
+    const cleanQty = Math.max(0, Math.round(nextQty * 100) / 100);
     const nextVer = ++versionCounterRef.current;
     dirtyRef.current.set(drinkId, { quantity: cleanQty, version: nextVer });
     setItems((prev) =>
@@ -214,8 +242,9 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
   const adjustItem = (drinkId: number, delta: number) => {
     const current = items.find((i) => i.drink_id === drinkId);
     if (!current) return;
-    const nextQty = Math.max(0, current.quantity + delta);
+    const nextQty = Math.max(0, Math.round((current.quantity + delta) * 100) / 100);
     if (nextQty === current.quantity) return;
+    setEditingInput((cur) => (cur?.drinkId === drinkId ? null : cur));
     setItemQuantity(drinkId, nextQty);
   };
 
@@ -339,8 +368,7 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
                 >
                   {sessions.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {formatSessionDateLabel(s.count_date)}
-                      {s.note ? ` — ${s.note}` : ""}
+                      {sessionLabels.get(s.id) ?? formatSessionDateLabel(s.count_date)}
                     </option>
                   ))}
                 </select>
@@ -363,18 +391,8 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
             )}
           </div>
 
-          {/* Primary Actions */}
+          {/* Primary Actions — static height, no dynamic saving text inside toolbar */}
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {saveState === "saving" && (
-              <span className="text-xs font-medium text-amber-500 px-1.5">Saving...</span>
-            )}
-            {saveState === "saved" && (
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-500 px-1.5">
-                <Check className="w-3.5 h-3.5" />
-                Saved
-              </span>
-            )}
-
             {activeSession && items.length > 0 && (
               <button
                 type="button"
@@ -444,25 +462,24 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
                 Low ({lowStockItems.length})
               </button>
 
-              {lowStockItems.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleCopyRestockList}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-red-500/15 text-red-600 dark:text-red-400 hover:bg-red-500/25 transition-colors"
-                >
-                  {copiedOrder ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Copy Order
-                    </>
-                  )}
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={lowStockItems.length === 0}
+                onClick={handleCopyRestockList}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-red-500/15 text-red-600 dark:text-red-400 hover:bg-red-500/25 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+              >
+                {copiedOrder ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy Order
+                  </>
+                )}
+              </button>
             </div>
 
             {/* Row 3: Horizontal Scrollable Category Filter Pills (one-thumb phone jump) */}
@@ -639,39 +656,54 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
                         </div>
                       </div>
 
-                      {/* Large Thumb-Friendly Lag-Free Steppers */}
+                      {/* Large Thumb-Friendly Lag-Free 0.5 Steppers */}
                       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => adjustItem(item.drink_id, -1)}
+                          onClick={() => adjustItem(item.drink_id, -0.5)}
                           disabled={item.quantity === 0}
                           className="w-11 h-11 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-35 flex items-center justify-center active:scale-95 transition-transform"
-                          aria-label={`Decrease ${item.name}`}
+                          aria-label={`Decrease ${item.name} by 0.5`}
                         >
                           <Minus className="w-5 h-5" />
                         </button>
 
                         <input
-                          type="number"
-                          inputMode="numeric"
-                          min={0}
-                          value={item.quantity}
-                          onFocus={(e) => e.currentTarget.select()}
-                          onChange={(e) => {
-                            const val = e.target.value === "" ? 0 : parseInt(e.target.value, 10);
-                            if (!Number.isNaN(val)) setItemQuantity(item.drink_id, val);
+                          type="text"
+                          inputMode="decimal"
+                          value={
+                            editingInput?.drinkId === item.drink_id
+                              ? editingInput.value
+                              : formatQty(item.quantity)
+                          }
+                          onFocus={(e) => {
+                            setEditingInput({
+                              drinkId: item.drink_id,
+                              value: formatQty(item.quantity),
+                            });
+                            e.currentTarget.select();
                           }}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (!/^\d*\.?\d{0,2}$/.test(raw)) return;
+                            setEditingInput({ drinkId: item.drink_id, value: raw });
+                            const parsed = raw === "" || raw === "." ? 0 : parseFloat(raw);
+                            if (Number.isFinite(parsed)) {
+                              setItemQuantity(item.drink_id, parsed);
+                            }
+                          }}
+                          onBlur={() => setEditingInput(null)}
                           aria-label={`${item.name} count`}
-                          className={`w-14 sm:w-16 h-11 text-center font-bold text-base sm:text-lg rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 focus:outline-none focus:ring-2 focus:ring-amber-500 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                          className={`w-14 sm:w-16 h-11 text-center font-bold text-base sm:text-lg rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 focus:outline-none focus:ring-2 focus:ring-amber-500 ${
                             isLow ? "text-red-500" : ""
                           }`}
                         />
 
                         <button
                           type="button"
-                          onClick={() => adjustItem(item.drink_id, 1)}
+                          onClick={() => adjustItem(item.drink_id, 0.5)}
                           className="w-11 h-11 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-400 flex items-center justify-center active:scale-95 transition-transform"
-                          aria-label={`Increase ${item.name}`}
+                          aria-label={`Increase ${item.name} by 0.5`}
                         >
                           <Plus className="w-5 h-5" />
                         </button>
@@ -682,6 +714,26 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
               </div>
             </section>
           ))}
+        </div>
+      )}
+
+      {/* Floating save status pill — never shifts page layout or scroll position */}
+      {saveState !== "idle" && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-20 md:bottom-5 right-4 z-30 px-3 py-1.5 rounded-full text-xs font-semibold shadow-lg backdrop-blur-md border bg-white/90 dark:bg-zinc-900/90 border-zinc-200 dark:border-zinc-700 flex items-center gap-1.5"
+        >
+          {saveState === "saving" ? (
+            <>
+              <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+              <span className="text-zinc-700 dark:text-zinc-200">Saving...</span>
+            </>
+          ) : (
+            <>
+              <Check className="w-3.5 h-3.5 text-emerald-500" />
+              <span className="text-emerald-600 dark:text-emerald-400">Saved</span>
+            </>
+          )}
         </div>
       )}
 

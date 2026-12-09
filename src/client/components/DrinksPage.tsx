@@ -163,7 +163,10 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
         category_id: modal.category_id,
         name: modal.name.trim(),
         sku: modal.sku.trim(),
-        low_stock_threshold: Math.max(0, Math.round(Number(modal.low_stock_threshold) || 0)),
+        low_stock_threshold: Math.max(
+          0,
+          Math.round((Number(modal.low_stock_threshold) || 0) * 100) / 100
+        ),
         image_data: modal.image_data,
       };
       if (modal.mode === "create") {
@@ -659,7 +662,8 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
                   </label>
                   <input
                     type="number"
-                    inputMode="numeric"
+                    inputMode="decimal"
+                    step="0.5"
                     min={0}
                     value={modal.low_stock_threshold}
                     onChange={(e) =>
