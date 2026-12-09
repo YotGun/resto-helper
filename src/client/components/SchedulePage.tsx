@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -8,11 +8,14 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Maximize2,
   Moon,
   Plus,
   Sun,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { api, ApiError } from "../api";
 import type {
@@ -56,7 +59,9 @@ interface ShiftModalState {
 }
 
 export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePageProps) {
-  const [weekStart, setWeekStart] = useState<string>(() => getMondayOfWeek());
+  const [weekStart, setWeekStart] = useState<string>(() =>
+    addDaysIso(getMondayOfWeek(), 7)
+  );
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [timeOff, setTimeOff] = useState<TimeOffEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -66,7 +71,67 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
   const [saving, setSaving] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
 
+  // Schedule zoom state (allows zooming out to fit the whole 7-day week on mobile)
+  const [zoom, setZoom] = useState<number>(1);
+  const [fitScale, setFitScale] = useState<number>(1);
+  const [tableSize, setTableSize] = useState<{ w: number; h: number }>({ w: 1380, h: 640 });
+  const scrollWrapRef = useRef<HTMLDivElement | null>(null);
+  const tableInnerRef = useRef<HTMLDivElement | null>(null);
+  const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+
   const weekDates = useMemo(() => getWeekDates(weekStart), [weekStart]);
+
+  useEffect(() => {
+    const scrollEl = scrollWrapRef.current;
+    const innerEl = tableInnerRef.current;
+    if (!scrollEl || !innerEl) return;
+
+    const measure = () => {
+      const containerW = scrollEl.clientWidth;
+      const contentW = Math.max(innerEl.scrollWidth, 1380);
+      const contentH = innerEl.scrollHeight || 640;
+      setTableSize({ w: contentW, h: contentH });
+      const nextFit = Math.min(1, Math.max(0.25, containerW / contentW));
+      setFitScale(nextFit);
+    };
+
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(scrollEl);
+    ro.observe(innerEl);
+    return () => ro.disconnect();
+  }, [loading, shifts.length, weekStart]);
+
+  const isFitted = Math.abs(zoom - fitScale) < 0.02 && fitScale < 0.99;
+
+  const clampZoom = useCallback(
+    (z: number) => Math.min(1.2, Math.max(Math.min(0.25, fitScale), Math.round(z * 100) / 100)),
+    [fitScale]
+  );
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchRef.current = { startDist: Math.hypot(dx, dy), startZoom: zoom };
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && pinchRef.current && pinchRef.current.startDist > 0) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const next = clampZoom(pinchRef.current.startZoom * (dist / pinchRef.current.startDist));
+      setZoom(next);
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length < 2) {
+      pinchRef.current = null;
+    }
+  };
 
   const loadSchedule = useCallback(
     async (silent = false) => {
@@ -408,11 +473,11 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
 
           <button
             type="button"
-            onClick={() => setWeekStart(getMondayOfWeek())}
+            onClick={() => setWeekStart(addDaysIso(getMondayOfWeek(), 7))}
             className="hidden sm:inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-medium bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700"
           >
             <CalendarDays className="w-3.5 h-3.5" />
-            This Week
+            Next Week
           </button>
         </div>
 
@@ -468,19 +533,62 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
 
       {/* Unified Interactive Live Schedule Sheet */}
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 overflow-hidden shadow-sm">
-        {/* Sheet Header */}
-        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+        {/* Sheet Header + Zoom Controls */}
+        <div className="px-3 sm:px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <h2 className="text-base sm:text-lg font-bold tracking-tight">
               {formatWeekTitle(weekStart)}
             </h2>
-            <span className="text-xs text-zinc-500 dark:text-zinc-400">
+            <span className="hidden sm:inline text-xs text-zinc-500 dark:text-zinc-400">
               Tap any box to add or edit
             </span>
           </div>
-          <span className="hidden sm:inline text-xs text-zinc-500">
-            {shifts.length} shift{shifts.length === 1 ? "" : "s"}
-          </span>
+
+          <div className="flex items-center gap-1.5">
+            {fitScale < 0.99 && (
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => clampZoom(z - 0.15))}
+                  disabled={zoom <= Math.min(0.25, fitScale) + 0.01}
+                  className="p-1.5 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-35 transition-colors"
+                  aria-label="Zoom out schedule"
+                  title="Zoom out"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setZoom(isFitted ? 1 : fitScale)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                    isFitted
+                      ? "bg-amber-500 text-zinc-950"
+                      : "hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200"
+                  }`}
+                  title={isFitted ? "Reset to 100%" : "Fit whole week on screen"}
+                >
+                  <Maximize2 className="w-3 h-3" />
+                  {isFitted ? "100%" : "Fit Week"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => clampZoom(z + 0.15))}
+                  disabled={zoom >= 1.19}
+                  className="p-1.5 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-35 transition-colors"
+                  aria-label="Zoom in schedule"
+                  title="Zoom in"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <span className="hidden sm:inline text-xs text-zinc-500 pl-1">
+              {shifts.length} shift{shifts.length === 1 ? "" : "s"}
+            </span>
+          </div>
         </div>
 
         {loading ? (
@@ -488,8 +596,37 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
             <div className="h-[460px] rounded-xl bg-zinc-100 dark:bg-zinc-800/50 animate-pulse" />
           </div>
         ) : (
-          <div className="overflow-x-auto overscroll-x-contain">
-            <table className="w-full min-w-[1380px] 2xl:min-w-full border-collapse table-fixed">
+          <div
+            ref={scrollWrapRef}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+            className="overflow-x-auto overscroll-x-contain"
+          >
+            <div
+              style={
+                zoom < 0.999 || zoom > 1.001
+                  ? {
+                      width: `${Math.ceil(tableSize.w * zoom)}px`,
+                      height: `${Math.ceil(tableSize.h * zoom)}px`,
+                      overflow: "hidden",
+                    }
+                  : undefined
+              }
+            >
+              <div
+                ref={tableInnerRef}
+                style={
+                  zoom < 0.999 || zoom > 1.001
+                    ? {
+                        width: `${tableSize.w}px`,
+                        transform: `scale(${zoom})`,
+                        transformOrigin: "top left",
+                      }
+                    : undefined
+                }
+              >
+                <table className="w-full min-w-[1380px] 2xl:min-w-full border-collapse table-fixed">
               <thead>
                 {/* Date Numbers Row */}
                 <tr className="bg-zinc-50/80 dark:bg-zinc-950/60">
@@ -773,6 +910,8 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                 )}
               </tbody>
             </table>
+              </div>
+            </div>
           </div>
         )}
 
