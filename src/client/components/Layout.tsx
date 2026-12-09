@@ -17,6 +17,7 @@ interface LayoutProps {
   theme: "dark" | "light";
   onToggleTheme: () => void;
   onLock: () => void;
+  liveConnected?: boolean;
   children: React.ReactNode;
 }
 
@@ -33,6 +34,7 @@ export function Layout({
   theme,
   onToggleTheme,
   onLock,
+  liveConnected = false,
   children,
 }: LayoutProps) {
   return (
@@ -45,6 +47,21 @@ export function Layout({
               T
             </div>
             <span className="font-bold tracking-tight text-base">Tansen</span>
+            <span
+              title={
+                liveConnected
+                  ? "Live sync connected across devices"
+                  : "Reconnecting live sync..."
+              }
+              className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400"
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  liveConnected ? "bg-emerald-500 animate-pulse" : "bg-zinc-400"
+                }`}
+              />
+              {liveConnected ? "Live" : "Syncing"}
+            </span>
           </div>
 
           {/* Desktop horizontal tabs */}

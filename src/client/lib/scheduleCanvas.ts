@@ -3,8 +3,10 @@ import { DAY_NAMES, formatWeekTitle, getWeekDates } from "./dates";
 
 export const TEMPLATE_WIDTH = 2373;
 export const BASE_TEMPLATE_HEIGHT = 1039;
+export const DEFAULT_RENDER_SCALE = 2; // 4746 x 2078 crisp high-res JPG output
 
-const FONT_FAMILY = '"Century Gothic", "Jost", "Questrial", "Futura", sans-serif';
+const REGULAR_FONT_FAMILY = '"Century Gothic", "Questrial", "Jost", "Futura", sans-serif';
+const BOLD_FONT_FAMILY = '"Century Gothic", "Jost", "Questrial", "Futura", sans-serif';
 
 export function formatShiftCellText(shift: Shift): string {
   const name = (shift.employee_name || shift.custom_label || "").trim();
@@ -26,10 +28,10 @@ function drawFittedCenteredText(
   fontPrefix: string
 ) {
   let size = baseSize;
-  ctx.font = `${fontPrefix} ${size}px ${FONT_FAMILY}`;
+  ctx.font = `${fontPrefix} ${size}px ${REGULAR_FONT_FAMILY}`;
   while (ctx.measureText(text).width > maxWidth && size > 13) {
     size -= 1;
-    ctx.font = `${fontPrefix} ${size}px ${FONT_FAMILY}`;
+    ctx.font = `${fontPrefix} ${size}px ${REGULAR_FONT_FAMILY}`;
   }
   ctx.fillText(text, cx, cy);
 }
@@ -39,15 +41,16 @@ export interface RenderScheduleOptions {
   shifts: Shift[];
   roles: RoleDefinition[];
   sheetConfig: SheetConfig;
+  scale?: number;
 }
 
 /**
  * Deterministic HTML5 Canvas 2D renderer reproducing template.jpg pixel-for-pixel.
- * Base dimensions: 2373 x 1039 (automatically expands vertically if any day exceeds 5 morning/evening shifts).
+ * Logical layout: 2373 x 1039, rendered at 2x (4746 x 2078) by default for sharp JPG exports.
  */
 export function renderScheduleToCanvas(
   canvas: HTMLCanvasElement,
-  { weekStart, shifts, roles, sheetConfig }: RenderScheduleOptions
+  { weekStart, shifts, roles, sheetConfig, scale = DEFAULT_RENDER_SCALE }: RenderScheduleOptions
 ): { width: number; height: number } {
   // Organize shifts into 7 days x morning/evening
   const morningGrid: Shift[][] = Array.from({ length: 7 }, () => []);
@@ -88,11 +91,14 @@ export function renderScheduleToCanvas(
   const width = TEMPLATE_WIDTH;
   const height = BASE_TEMPLATE_HEIGHT + extraRows * rowH + extraLegendLines * 32;
 
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
 
   const ctx = canvas.getContext("2d");
-  if (!ctx) return { width, height };
+  if (!ctx) return { width: canvas.width, height: canvas.height };
+
+  ctx.save();
+  ctx.scale(scale, scale);
 
   // 1. Pure white background
   ctx.fillStyle = "#ffffff";
@@ -102,7 +108,7 @@ export function renderScheduleToCanvas(
   ctx.fillStyle = "#000000";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.font = `700 38px ${FONT_FAMILY}`;
+  ctx.font = `700 38px ${BOLD_FONT_FAMILY}`;
   ctx.fillText(formatWeekTitle(weekStart), width / 2, 79);
 
   // 3. Band fills inside table
@@ -174,11 +180,11 @@ export function renderScheduleToCanvas(
   for (let c = 0; c < 7; c++) {
     const cx = tableLeft + c * colW + colW / 2;
     // Date number (bold)
-    ctx.font = `700 25px ${FONT_FAMILY}`;
+    ctx.font = `700 25px ${BOLD_FONT_FAMILY}`;
     ctx.fillText(String(weekDates[c].dayNum), cx, dateRowTop + rowH / 2 + 1);
 
     // Day name (bold)
-    ctx.font = `700 25px ${FONT_FAMILY}`;
+    ctx.font = `700 25px ${BOLD_FONT_FAMILY}`;
     ctx.fillText(DAY_NAMES[c], cx, dayRowTop + rowH / 2 + 1);
   }
 
@@ -209,7 +215,7 @@ export function renderScheduleToCanvas(
     ctx.fillStyle = "#000000";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = `700 22px ${FONT_FAMILY}`;
+    ctx.font = `700 22px ${BOLD_FONT_FAMILY}`;
     ctx.fillText(sheetConfig.bannerText, width / 2, yellowTop + yellowH / 2 + 1);
   }
 
@@ -217,7 +223,7 @@ export function renderScheduleToCanvas(
   ctx.fillStyle = "#000000";
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.font = `700 23px ${FONT_FAMILY}`;
+  ctx.font = `700 23px ${BOLD_FONT_FAMILY}`;
   const legendStartX = tableLeft + 6;
   const legendStartY = tableBottom + 16;
   const legendLineHeight = 32;
@@ -234,7 +240,7 @@ export function renderScheduleToCanvas(
   ctx.fillStyle = "#ba1126";
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  ctx.font = `700 26px ${FONT_FAMILY}`;
+  ctx.font = `700 26px ${BOLD_FONT_FAMILY}`;
   const noticeStartY = tableBottom + 18;
   if (sheetConfig.noticeLine1) {
     ctx.fillText(sheetConfig.noticeLine1, width / 2, noticeStartY);
@@ -243,7 +249,8 @@ export function renderScheduleToCanvas(
     ctx.fillText(sheetConfig.noticeLine2, width / 2, noticeStartY + 42);
   }
 
-  return { width, height };
+  ctx.restore();
+  return { width: canvas.width, height: canvas.height };
 }
 
 export async function ensureScheduleFontsLoaded(): Promise<void> {

@@ -29,7 +29,7 @@ interface ItemModalState {
   par_level: string;
 }
 
-export function InventoryPage() {
+export function InventoryPage({ syncTick = 0 }: { syncTick?: number }) {
   const [categories, setCategories] = useState<InventoryCategory[]>([]);
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [recentLogs, setRecentLogs] = useState<InventoryLog[]>([]);
@@ -52,21 +52,25 @@ export function InventoryPage() {
   const [newCatName, setNewCatName] = useState("");
   const [catError, setCatError] = useState("");
 
-  const loadInventory = useCallback(async () => {
-    setLoading(true);
+  const loadInventory = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await api.getInventory();
       setCategories(res.categories);
       setItems(res.items);
       setRecentLogs(res.recentLogs);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadInventory();
+    loadInventory(false);
   }, [loadInventory]);
+
+  useEffect(() => {
+    if (syncTick > 0) loadInventory(true);
+  }, [syncTick, loadInventory]);
 
   const catNameById = useMemo(
     () => new Map(categories.map((c) => [c.id, c.name])),

@@ -51,23 +51,23 @@ export function SchedulePreview({
     });
   }, [zoomed, weekStart, shifts, roles, sheetConfig, fontsReady]);
 
-  const getBlob = async (type: "image/png" | "image/jpeg" = "image/png"): Promise<Blob | null> => {
+  const getBlob = async (type: "image/jpeg" | "image/png" = "image/jpeg"): Promise<Blob | null> => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
-    // Re-render fresh right before export
-    renderScheduleToCanvas(canvas, { weekStart, shifts, roles, sheetConfig });
-    return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), type, 0.96));
+    // Re-render fresh at 2x resolution right before export
+    renderScheduleToCanvas(canvas, { weekStart, shifts, roles, sheetConfig, scale: 2 });
+    return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), type, 0.94));
   };
 
   const fileSlug = formatWeekTitle(weekStart).replace(/\s+/g, "-");
 
   const handleDownload = async () => {
-    const blob = await getBlob("image/png");
+    const blob = await getBlob("image/jpeg");
     if (!blob) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `Schedule-${fileSlug}.png`;
+    a.download = `Schedule-${fileSlug}.jpg`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -75,9 +75,9 @@ export function SchedulePreview({
   };
 
   const handleShare = async () => {
-    const blob = await getBlob("image/png");
+    const blob = await getBlob("image/jpeg");
     if (!blob) return;
-    const file = new File([blob], `Schedule-${fileSlug}.png`, { type: "image/png" });
+    const file = new File([blob], `Schedule-${fileSlug}.jpg`, { type: "image/jpeg" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try {
         await navigator.share({
@@ -165,7 +165,7 @@ export function SchedulePreview({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-zinc-950 transition-colors shadow-sm"
           >
             <Download className="w-3.5 h-3.5" />
-            Export Image
+            Export JPG
           </button>
         </div>
       </div>
@@ -204,7 +204,7 @@ export function SchedulePreview({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-zinc-950"
               >
                 <Download className="w-4 h-4" />
-                Download PNG
+                Download JPG
               </button>
               <button
                 type="button"

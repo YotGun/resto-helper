@@ -13,9 +13,10 @@ import {
 
 interface TimeOffPageProps {
   employees: Employee[];
+  syncTick?: number;
 }
 
-export function TimeOffPage({ employees }: TimeOffPageProps) {
+export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
   const today = useMemo(() => new Date(), []);
   const todayIso = useMemo(() => formatIsoDate(today), [today]);
 
@@ -32,22 +33,29 @@ export function TimeOffPage({ employees }: TimeOffPageProps) {
 
   const calDays = useMemo(() => getMonthCalendarDays(year, month), [year, month]);
 
-  const loadMonth = useCallback(async () => {
-    if (calDays.length === 0) return;
-    setLoading(true);
-    try {
-      const start = calDays[0].iso;
-      const end = calDays[calDays.length - 1].iso;
-      const res = await api.getTimeOff(start, end);
-      setEntries(res.timeOff);
-    } finally {
-      setLoading(false);
-    }
-  }, [calDays]);
+  const loadMonth = useCallback(
+    async (silent = false) => {
+      if (calDays.length === 0) return;
+      if (!silent) setLoading(true);
+      try {
+        const start = calDays[0].iso;
+        const end = calDays[calDays.length - 1].iso;
+        const res = await api.getTimeOff(start, end);
+        setEntries(res.timeOff);
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [calDays]
+  );
 
   useEffect(() => {
-    loadMonth();
+    loadMonth(false);
   }, [loadMonth]);
+
+  useEffect(() => {
+    if (syncTick > 0) loadMonth(true);
+  }, [syncTick, loadMonth]);
 
   const entriesByDate = useMemo(() => {
     const map = new Map<string, TimeOffEntry[]>();

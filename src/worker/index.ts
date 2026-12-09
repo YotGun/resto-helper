@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { readCookie, SESSION_COOKIE_NAME, verifySessionToken } from "./auth";
 import { ensureSeeded, getSetting } from "./seed";
+import { SyncHub, type SyncScope } from "./syncHub";
 import { authRoutes } from "./routes/auth";
 import { employeesRoutes } from "./routes/employees";
 import { timeOffRoutes } from "./routes/timeoff";
@@ -8,11 +9,23 @@ import { schedulesRoutes } from "./routes/schedules";
 import { inventoryRoutes } from "./routes/inventory";
 import { settingsRoutes } from "./routes/settings";
 
+export { SyncHub };
+
 const app = new Hono<{ Bindings: Env }>();
 
-// Security & no-index headers on all API responses
+function scopeFromPath(path: string): SyncScope | null {
+  if (path.startsWith("/api/schedules")) return "schedule";
+  if (path.startsWith("/api/time-off")) return "timeoff";
+  if (path.startsWith("/api/inventory")) return "inventory";
+  if (path.startsWith("/api/employees")) return "employees";
+  if (path.startsWith("/api/settings")) return "settings";
+  return null;
+}
+
+// Security & no-index headers on all API responses (skip 101 WebSocket upgrades)
 app.use("*", async (c, next) => {
   await next();
+  if (c.res.status === 101) return;
   c.header("X-Robots-Tag", "noindex, nofollow, noarchive");
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
@@ -41,6 +54,27 @@ app.use("/api/*", async (c, next) => {
     return c.json({ error: "Unauthorized" }, 401);
   }
   await next();
+
+  // Broadcast live sync event to all connected devices after successful mutations
+  if (
+    ["POST", "PUT", "PATCH", "DELETE"].includes(c.req.method) &&
+    c.res.status >= 200 &&
+    c.res.status < 300
+  ) {
+    const scope = scopeFromPath(c.req.path);
+    if (scope && c.env.SYNC_HUB) {
+      const stub = c.env.SYNC_HUB.getByName("tansen-main");
+      c.executionCtx.waitUntil(
+        stub.broadcast({ type: "sync", scope, ts: Date.now() }).catch(() => {})
+      );
+    }
+  }
+});
+
+// Real-time WebSocket endpoint for live cross-device sync
+app.get("/api/sync", (c) => {
+  const stub = c.env.SYNC_HUB.getByName("tansen-main");
+  return stub.fetch(c.req.raw);
 });
 
 app.route("/api/employees", employeesRoutes);

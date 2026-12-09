@@ -23,6 +23,20 @@
       "migrations_dir": "migrations"
     }
   ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SYNC_HUB",
+        "class_name": "SyncHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["SyncHub"]
+    }
+  ],
   "vars": {
     "TURNSTILE_SITE_KEY": "0x4AAAAAAGmyWjEFikYhx02g"
   },

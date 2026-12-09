@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, setUnauthorizedHandler } from "./api";
 import type { AppSettings, AuthStatus, Employee } from "./types";
+import { useLiveSync, type SyncScope } from "./lib/useLiveSync";
 import { LockScreen } from "./components/LockScreen";
 import { Layout, type AppTab } from "./components/Layout";
 import { SchedulePage } from "./components/SchedulePage";
@@ -18,6 +19,9 @@ export function App() {
   const [activeTab, setActiveTab] = useState<AppTab>("schedule");
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [scheduleSyncTick, setScheduleSyncTick] = useState(0);
+  const [timeOffSyncTick, setTimeOffSyncTick] = useState(0);
+  const [inventorySyncTick, setInventorySyncTick] = useState(0);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -62,6 +66,31 @@ export function App() {
     loadSettings();
   }, [auth?.authenticated, loadEmployees, loadSettings]);
 
+  const handleSyncEvent = useCallback(
+    (scope: SyncScope) => {
+      if (scope === "schedule") {
+        setScheduleSyncTick((t) => t + 1);
+      } else if (scope === "timeoff") {
+        setTimeOffSyncTick((t) => t + 1);
+        setScheduleSyncTick((t) => t + 1);
+      } else if (scope === "inventory") {
+        setInventorySyncTick((t) => t + 1);
+      } else if (scope === "employees") {
+        loadEmployees();
+        setScheduleSyncTick((t) => t + 1);
+        setTimeOffSyncTick((t) => t + 1);
+      } else if (scope === "settings") {
+        loadSettings();
+      }
+    },
+    [loadEmployees, loadSettings]
+  );
+
+  const { connected: liveConnected } = useLiveSync(
+    Boolean(auth?.authenticated),
+    handleSyncEvent
+  );
+
   const handleLock = async () => {
     await api.logout().catch(() => {});
     setAuth((prev) => (prev ? { ...prev, authenticated: false } : null));
@@ -94,6 +123,7 @@ export function App() {
       theme={theme}
       onToggleTheme={toggleTheme}
       onLock={handleLock}
+      liveConnected={liveConnected}
     >
       {!settings ? (
         <div className="py-20 flex justify-center">
@@ -102,10 +132,18 @@ export function App() {
       ) : (
         <>
           {activeTab === "schedule" && (
-            <SchedulePage employees={employees} settings={settings} />
+            <SchedulePage
+              employees={employees}
+              settings={settings}
+              syncTick={scheduleSyncTick}
+            />
           )}
-          {activeTab === "timeoff" && <TimeOffPage employees={employees} />}
-          {activeTab === "inventory" && <InventoryPage />}
+          {activeTab === "timeoff" && (
+            <TimeOffPage employees={employees} syncTick={timeOffSyncTick} />
+          )}
+          {activeTab === "inventory" && (
+            <InventoryPage syncTick={inventorySyncTick} />
+          )}
           {activeTab === "settings" && (
             <SettingsPage
               employees={employees}
