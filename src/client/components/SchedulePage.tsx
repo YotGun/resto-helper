@@ -7,9 +7,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  Eye,
+  Download,
   Moon,
-  Pencil,
   Plus,
   Sun,
   Trash2,
@@ -31,7 +30,7 @@ import {
   getWeekDates,
 } from "../lib/dates";
 import { formatShiftCellText } from "../lib/scheduleCanvas";
-import { SchedulePreview } from "./SchedulePreview";
+import { ScheduleExportModal } from "./ScheduleExportModal";
 
 interface SchedulePageProps {
   employees: Employee[];
@@ -60,8 +59,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [timeOff, setTimeOff] = useState<TimeOffEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showPreview, setShowPreview] = useState(true);
-  const [mobileTab, setMobileTab] = useState<"edit" | "preview">("edit");
+  const [exportOpen, setExportOpen] = useState(false);
   const [modal, setModal] = useState<ShiftModalState | null>(null);
   const [modalError, setModalError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -87,7 +85,6 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     loadSchedule(false);
   }, [loadSchedule]);
 
-  // Silent background refresh whenever another device updates schedules or time-off
   useEffect(() => {
     if (syncTick > 0) {
       loadSchedule(true);
@@ -125,6 +122,36 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     }
     for (const arr of map.values()) {
       arr.sort((a, b) => a.slot_order - b.slot_order || a.id - b.id);
+    }
+    return map;
+  }, [shifts]);
+
+  // Row counts: at least 5 per section (matching template.jpg), plus 1 open slot if any column fills all 5
+  const morningRowCount = useMemo(() => {
+    let maxLen = 0;
+    for (let d = 0; d < 7; d++) {
+      maxLen = Math.max(maxLen, (shiftsByDaySection.get(`${d}:morning`) ?? []).length);
+    }
+    return Math.max(5, maxLen + 1);
+  }, [shiftsByDaySection]);
+
+  const eveningRowCount = useMemo(() => {
+    let maxLen = 0;
+    for (let d = 0; d < 7; d++) {
+      maxLen = Math.max(maxLen, (shiftsByDaySection.get(`${d}:evening`) ?? []).length);
+    }
+    return Math.max(5, maxLen + 1);
+  }, [shiftsByDaySection]);
+
+  // Track double shifts per employee per day (for orange 2x tag)
+  const employeeDayShifts = useMemo(() => {
+    const map = new Map<string, Shift[]>();
+    for (const s of shifts) {
+      if (s.employee_id === null) continue;
+      const key = `${s.day_index}:${s.employee_id}`;
+      const list = map.get(key) ?? [];
+      list.push(s);
+      map.set(key, list);
     }
     return map;
   }, [shifts]);
@@ -229,24 +256,19 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     }
   };
 
-  const handleMoveShift = async (
-    dayIndex: number,
-    section: ShiftSection,
-    index: number,
-    direction: -1 | 1
-  ) => {
-    const list = [...(shiftsByDaySection.get(`${dayIndex}:${section}`) ?? [])];
+  const handleMoveShiftInModal = async (direction: -1 | 1) => {
+    if (!modal || modal.mode !== "edit" || !modal.shiftId) return;
+    const list = [...(shiftsByDaySection.get(`${modal.dayIndex}:${modal.section}`) ?? [])];
+    const index = list.findIndex((s) => s.id === modal.shiftId);
     const targetIdx = index + direction;
-    if (targetIdx < 0 || targetIdx >= list.length) return;
+    if (index === -1 || targetIdx < 0 || targetIdx >= list.length) return;
     [list[index], list[targetIdx]] = [list[targetIdx], list[index]];
     const orderedIds = list.map((s) => s.id);
-
-    // Optimistic update
     const orderLookup = new Map(orderedIds.map((id, i) => [id, i]));
     setShifts((prev) =>
       prev.map((s) => (orderLookup.has(s.id) ? { ...s, slot_order: orderLookup.get(s.id)! } : s))
     );
-    await api.reorderShifts(weekStart, dayIndex, section, orderedIds);
+    await api.reorderShifts(weekStart, modal.dayIndex, modal.section, orderedIds);
   };
 
   const handleCopyPreviousWeek = async () => {
@@ -260,7 +282,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     setSaving(true);
     try {
       const res = await api.copyWeekFrom(weekStart, prevWeek);
-      await loadSchedule();
+      await loadSchedule(true);
       if (res.copied === 0 && res.skipped.length === 0) {
         setBannerMsg(`No shifts found in last week (${formatWeekTitle(prevWeek)}).`);
       } else if (res.skipped.length > 0) {
@@ -300,19 +322,6 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
       : settings.timePresets.evening
     : [];
 
-  // Track all shifts per employee per day so we can show a subtle 2x badge in the overview
-  const employeeDayShifts = useMemo(() => {
-    const map = new Map<string, Shift[]>();
-    for (const s of shifts) {
-      if (s.employee_id === null) continue;
-      const key = `${s.day_index}:${s.employee_id}`;
-      const list = map.get(key) ?? [];
-      list.push(s);
-      map.set(key, list);
-    }
-    return map;
-  }, [shifts]);
-
   const modalAlreadyScheduledIds = useMemo(() => {
     if (!modal) return new Set<number>();
     const list = shiftsByDaySection.get(`${modal.dayIndex}:${modal.section}`) ?? [];
@@ -321,6 +330,14 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
         .filter((s) => s.id !== modal.shiftId && s.employee_id !== null)
         .map((s) => s.employee_id!)
     );
+  }, [modal, shiftsByDaySection]);
+
+  const modalShiftPosition = useMemo(() => {
+    if (!modal || modal.mode !== "edit" || !modal.shiftId) return null;
+    const list = shiftsByDaySection.get(`${modal.dayIndex}:${modal.section}`) ?? [];
+    const idx = list.findIndex((s) => s.id === modal.shiftId);
+    if (idx === -1) return null;
+    return { index: idx, total: list.length };
   }, [modal, shiftsByDaySection]);
 
   const modalPreviewText = useMemo(() => {
@@ -335,9 +352,9 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
   }, [modal, employees]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       {/* Top Toolbar */}
-      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2.5">
         {/* Week navigator */}
         <div className="flex items-center gap-1.5 sm:gap-2">
           <button
@@ -349,7 +366,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
             <ChevronLeft className="w-5 h-5" />
           </button>
 
-          <div className="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800/80 text-center min-w-[140px]">
+          <div className="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800/80 text-center min-w-[132px]">
             <div className="text-sm sm:text-base font-bold leading-tight">
               {formatWeekTitle(weekStart)}
             </div>
@@ -378,7 +395,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
         </div>
 
         {/* Actions */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={handleCopyPreviousWeek}
@@ -386,7 +403,8 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors"
           >
             <Copy className="w-3.5 h-3.5" />
-            Copy Last Week
+            <span className="hidden xs:inline">Copy Last Week</span>
+            <span className="xs:hidden">Copy Prev</span>
           </button>
 
           {shifts.length > 0 && (
@@ -394,30 +412,25 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
               type="button"
               onClick={handleClearWeek}
               disabled={saving}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-red-600 dark:text-red-400 bg-red-500/10 hover:bg-red-500/20 transition-colors"
+              className="p-2 rounded-xl text-red-600 dark:text-red-400 bg-red-500/10 hover:bg-red-500/20 transition-colors"
+              title="Clear week"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Clear</span>
+              <Trash2 className="w-4 h-4" />
             </button>
           )}
 
-          {/* Desktop toggle for live preview */}
           <button
             type="button"
-            onClick={() => setShowPreview((v) => !v)}
-            className={`hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors ${
-              showPreview
-                ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
-                : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300"
-            }`}
+            onClick={() => setExportOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-sm transition-colors"
           >
-            <Eye className="w-3.5 h-3.5" />
-            {showPreview ? "Hide Live Preview" : "Show Live Preview"}
+            <Download className="w-3.5 h-3.5" />
+            Export JPG
           </button>
         </div>
       </div>
 
-      {/* Info banner (e.g., copy skipped booked-off employees) */}
+      {/* Info banner */}
       {bannerMsg && (
         <div className="rounded-xl px-4 py-3 bg-amber-500/15 border border-amber-500/30 text-amber-800 dark:text-amber-300 text-sm flex items-center justify-between gap-3">
           <span>{bannerMsg}</span>
@@ -431,216 +444,277 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
         </div>
       )}
 
-      {/* Mobile Edit / Live Preview Switcher */}
-      <div className="md:hidden grid grid-cols-2 p-1 rounded-xl bg-zinc-200/80 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800">
-        <button
-          type="button"
-          onClick={() => setMobileTab("edit")}
-          className={`py-2 rounded-lg text-sm font-semibold transition-colors ${
-            mobileTab === "edit"
-              ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-sm"
-              : "text-zinc-500"
-          }`}
-        >
-          Edit Shifts
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobileTab("preview")}
-          className={`py-2 rounded-lg text-sm font-semibold transition-colors ${
-            mobileTab === "preview"
-              ? "bg-amber-500 text-zinc-950 shadow-sm"
-              : "text-zinc-500"
-          }`}
-        >
-          Live Preview & Export
-        </button>
+      {/* Unified Interactive Live Schedule Sheet */}
+      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 overflow-hidden shadow-sm">
+        {/* Sheet Header */}
+        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base sm:text-lg font-bold tracking-tight">
+              {formatWeekTitle(weekStart)}
+            </h2>
+            <span className="text-xs text-zinc-500 dark:text-zinc-400">
+              Tap any box to add or edit
+            </span>
+          </div>
+          <span className="hidden sm:inline text-xs text-zinc-500">
+            {shifts.length} shift{shifts.length === 1 ? "" : "s"}
+          </span>
+        </div>
+
+        {loading ? (
+          <div className="p-6">
+            <div className="h-[460px] rounded-xl bg-zinc-100 dark:bg-zinc-800/50 animate-pulse" />
+          </div>
+        ) : (
+          <div className="overflow-x-auto overscroll-x-contain">
+            <table className="w-full min-w-[1260px] 2xl:min-w-full border-collapse table-fixed">
+              <thead>
+                {/* Date Numbers Row */}
+                <tr className="bg-zinc-50/80 dark:bg-zinc-950/60">
+                  {weekDates.map((day) => {
+                    const dayOffList = timeOffByDate.get(day.iso) ?? [];
+                    return (
+                      <th
+                        key={day.iso}
+                        className="px-2 pt-2.5 pb-1 text-center font-bold text-sm border-r last:border-r-0 border-zinc-200/70 dark:border-zinc-800/70"
+                      >
+                        <div className="flex items-center justify-center gap-1.5">
+                          <span>{day.dayNum}</span>
+                          {dayOffList.length > 0 && (
+                            <span
+                              title={`Booked off: ${dayOffList.map((t) => t.employee_name).join(", ")}`}
+                              className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-red-500/15 text-red-600 dark:text-red-400"
+                            >
+                              {dayOffList.length} off
+                            </span>
+                          )}
+                        </div>
+                      </th>
+                    );
+                  })}
+                </tr>
+
+                {/* Day Names Row */}
+                <tr className="bg-zinc-200/75 dark:bg-zinc-800/85 border-b border-zinc-300 dark:border-zinc-700">
+                  {weekDates.map((day) => {
+                    const dayOffList = timeOffByDate.get(day.iso) ?? [];
+                    return (
+                      <th
+                        key={day.iso}
+                        className="px-2 py-2 text-center border-r last:border-r-0 border-zinc-300/70 dark:border-zinc-700/70"
+                      >
+                        <div className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                          {day.dayName}
+                        </div>
+                        {dayOffList.length > 0 && (
+                          <div className="text-[10px] font-medium text-red-600 dark:text-red-400 truncate mt-0.5">
+                            Off: {dayOffList.map((t) => t.employee_name).join(", ")}
+                          </div>
+                        )}
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+
+              <tbody>
+                {/* Morning Label Bar */}
+                <tr className="bg-amber-500/[0.06] border-b border-zinc-200 dark:border-zinc-800">
+                  <td colSpan={7} className="px-3 py-1">
+                    <span className="sticky left-3 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 inline-flex items-center gap-1">
+                      <Sun className="w-3 h-3" />
+                      Morning
+                    </span>
+                  </td>
+                </tr>
+
+                {/* Morning Clickable Grid Rows */}
+                {Array.from({ length: morningRowCount }).map((_, rowIdx) => (
+                  <tr
+                    key={`m-${rowIdx}`}
+                    className="border-b border-zinc-200/80 dark:border-zinc-800/80"
+                  >
+                    {weekDates.map((day) => {
+                      const colShifts = shiftsByDaySection.get(`${day.dayIndex}:morning`) ?? [];
+                      const shift = colShifts[rowIdx];
+                      const isNextAddSlot = !shift && rowIdx === colShifts.length;
+                      const hasConflict =
+                        shift &&
+                        shift.employee_id !== null &&
+                        bookedOffMap.has(`${shift.employee_id}:${day.iso}`);
+                      const isDouble =
+                        shift &&
+                        shift.employee_id !== null &&
+                        (employeeDayShifts.get(`${day.dayIndex}:${shift.employee_id}`)?.length ??
+                          0) >= 2;
+
+                      return (
+                        <td
+                          key={day.iso}
+                          className="p-0 border-r last:border-r-0 border-zinc-200/80 dark:border-zinc-800/80 align-middle"
+                        >
+                          {shift ? (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(shift)}
+                              className={`w-full h-11 px-1.5 flex items-center justify-center gap-1 text-center text-[12px] font-medium transition-colors ${
+                                hasConflict
+                                  ? "bg-red-500/15 text-red-600 dark:text-red-300 hover:bg-red-500/25"
+                                  : "hover:bg-amber-500/10 active:bg-amber-500/20 text-zinc-900 dark:text-zinc-100"
+                              }`}
+                              title="Tap to edit shift"
+                            >
+                              {hasConflict && (
+                                <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                              )}
+                              <span className="truncate">{formatShiftCellText(shift)}</span>
+                              {isDouble && !hasConflict && (
+                                <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-orange-500/20 text-orange-600 dark:text-orange-400">
+                                  2x
+                                </span>
+                              )}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openCreateModal(day.dayIndex, "morning")}
+                              className="group w-full h-11 px-2 flex items-center justify-center transition-colors hover:bg-amber-500/10 active:bg-amber-500/20"
+                              aria-label={`Add morning shift for ${day.dayName}`}
+                            >
+                              <Plus
+                                className={`w-3.5 h-3.5 transition-opacity ${
+                                  isNextAddSlot
+                                    ? "text-zinc-400/70 dark:text-zinc-600 group-hover:text-amber-500"
+                                    : "opacity-0 group-hover:opacity-100 text-amber-500"
+                                }`}
+                              />
+                            </button>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+
+                {/* Evening Divider Band */}
+                <tr className="bg-indigo-500/[0.07] border-y border-zinc-300/80 dark:border-zinc-700/80">
+                  <td colSpan={7} className="px-3 py-1.5">
+                    <span className="sticky left-3 text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1">
+                      <Moon className="w-3 h-3" />
+                      Evening
+                    </span>
+                  </td>
+                </tr>
+
+                {/* Evening Clickable Grid Rows */}
+                {Array.from({ length: eveningRowCount }).map((_, rowIdx) => (
+                  <tr
+                    key={`e-${rowIdx}`}
+                    className="border-b border-zinc-200/80 dark:border-zinc-800/80"
+                  >
+                    {weekDates.map((day) => {
+                      const colShifts = shiftsByDaySection.get(`${day.dayIndex}:evening`) ?? [];
+                      const shift = colShifts[rowIdx];
+                      const isNextAddSlot = !shift && rowIdx === colShifts.length;
+                      const hasConflict =
+                        shift &&
+                        shift.employee_id !== null &&
+                        bookedOffMap.has(`${shift.employee_id}:${day.iso}`);
+                      const isDouble =
+                        shift &&
+                        shift.employee_id !== null &&
+                        (employeeDayShifts.get(`${day.dayIndex}:${shift.employee_id}`)?.length ??
+                          0) >= 2;
+
+                      return (
+                        <td
+                          key={day.iso}
+                          className="p-0 border-r last:border-r-0 border-zinc-200/80 dark:border-zinc-800/80 align-middle"
+                        >
+                          {shift ? (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(shift)}
+                              className={`w-full h-11 px-1.5 flex items-center justify-center gap-1 text-center text-[12px] font-medium transition-colors ${
+                                hasConflict
+                                  ? "bg-red-500/15 text-red-600 dark:text-red-300 hover:bg-red-500/25"
+                                  : "hover:bg-indigo-500/10 active:bg-indigo-500/20 text-zinc-900 dark:text-zinc-100"
+                              }`}
+                              title="Tap to edit shift"
+                            >
+                              {hasConflict && (
+                                <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                              )}
+                              <span className="truncate">{formatShiftCellText(shift)}</span>
+                              {isDouble && !hasConflict && (
+                                <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-orange-500/20 text-orange-600 dark:text-orange-400">
+                                  2x
+                                </span>
+                              )}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openCreateModal(day.dayIndex, "evening")}
+                              className="group w-full h-11 px-2 flex items-center justify-center transition-colors hover:bg-indigo-500/10 active:bg-indigo-500/20"
+                              aria-label={`Add evening shift for ${day.dayName}`}
+                            >
+                              <Plus
+                                className={`w-3.5 h-3.5 transition-opacity ${
+                                  isNextAddSlot
+                                    ? "text-zinc-400/70 dark:text-zinc-600 group-hover:text-indigo-400"
+                                    : "opacity-0 group-hover:opacity-100 text-indigo-400"
+                                }`}
+                              />
+                            </button>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+
+                {/* Daily Duties Banner Row (styled natively to match dark/light UI) */}
+                {settings.sheetConfig.bannerText && (
+                  <tr className="bg-amber-400/20 dark:bg-amber-500/15 border-t border-amber-500/30">
+                    <td
+                      colSpan={7}
+                      className="py-2 px-3 text-center text-xs font-bold text-amber-800 dark:text-amber-300"
+                    >
+                      {settings.sheetConfig.bannerText}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Footer Legend & Notice Strip */}
+        <div className="px-4 py-3 bg-zinc-50/70 dark:bg-zinc-950/50 border-t border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-zinc-600 dark:text-zinc-400">
+            {settings.roles.map((r) => (
+              <span key={r.code}>
+                <strong className="text-zinc-900 dark:text-zinc-200">{r.code}</strong> - {r.label}
+              </span>
+            ))}
+          </div>
+          <div className="text-red-600 dark:text-red-400 font-medium text-[11px] sm:text-right">
+            {settings.sheetConfig.noticeLine2}
+          </div>
+        </div>
       </div>
 
-      {/* Live Preview Panel (Desktop collapsible, Mobile on Preview tab) */}
-      <div
-        className={`${
-          mobileTab === "preview" ? "block" : "hidden"
-        } ${showPreview ? "md:block" : "md:hidden"} rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4`}
-      >
-        <SchedulePreview
+      {/* Exact 1:1 Template.jpg Export Modal */}
+      {exportOpen && (
+        <ScheduleExportModal
           weekStart={weekStart}
           shifts={shifts}
           roles={settings.roles}
           sheetConfig={settings.sheetConfig}
+          onClose={() => setExportOpen(false)}
         />
-      </div>
-
-      {/* 7-Day Schedule Editor Grid */}
-      <div className={mobileTab === "edit" ? "block" : "hidden md:block"}>
-        {loading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-7 gap-3">
-            {Array.from({ length: 7 }).map((_, i) => (
-              <div
-                key={i}
-                className="h-72 rounded-2xl bg-zinc-200/60 dark:bg-zinc-900 animate-pulse"
-              />
-            ))}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3">
-            {weekDates.map((day) => {
-              const morningShifts = shiftsByDaySection.get(`${day.dayIndex}:morning`) ?? [];
-              const eveningShifts = shiftsByDaySection.get(`${day.dayIndex}:evening`) ?? [];
-              const dayOffList = timeOffByDate.get(day.iso) ?? [];
-
-              return (
-                <div
-                  key={day.iso}
-                  className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex flex-col overflow-hidden"
-                >
-                  {/* Day header */}
-                  <div className="px-3 py-2.5 bg-zinc-100/90 dark:bg-zinc-800/70 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
-                    <div>
-                      <div className="text-sm font-bold">{day.dayName}</div>
-                      <div className="text-xs text-zinc-500 dark:text-zinc-400">
-                        {day.monthShort} {day.dayNum}
-                      </div>
-                    </div>
-                    {dayOffList.length > 0 && (
-                      <span
-                        title={`Booked off: ${dayOffList.map((t) => t.employee_name).join(", ")}`}
-                        className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-red-500/15 text-red-600 dark:text-red-400"
-                      >
-                        {dayOffList.length} off
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Booked off strip */}
-                  {dayOffList.length > 0 && (
-                    <div className="px-2.5 py-1.5 bg-red-500/5 border-b border-zinc-200/70 dark:border-zinc-800/70 text-[11px] text-red-600 dark:text-red-400">
-                      Off: {dayOffList.map((t) => t.employee_name).join(", ")}
-                    </div>
-                  )}
-
-                  {/* Morning section */}
-                  <div className="p-2.5 space-y-1.5 flex-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1">
-                        <Sun className="w-3 h-3" />
-                        Morning ({morningShifts.length})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => openCreateModal(day.dayIndex, "morning")}
-                        className="p-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-400 transition-colors"
-                        title={`Add morning shift for ${day.dayName}`}
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    {morningShifts.length === 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => openCreateModal(day.dayIndex, "morning")}
-                        className="w-full py-2 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 text-xs text-zinc-400 hover:text-amber-500 hover:border-amber-500/50 transition-colors"
-                      >
-                        + Add morning
-                      </button>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {morningShifts.map((shift, idx) => {
-                          const hasConflict =
-                            shift.employee_id !== null &&
-                            bookedOffMap.has(`${shift.employee_id}:${day.iso}`);
-                          const isDouble =
-                            shift.employee_id !== null &&
-                            (employeeDayShifts.get(`${day.dayIndex}:${shift.employee_id}`)
-                              ?.length ?? 0) >= 2;
-                          return (
-                            <ShiftCard
-                              key={shift.id}
-                              shift={shift}
-                              hasConflict={hasConflict}
-                              isDouble={isDouble}
-                              isFirst={idx === 0}
-                              isLast={idx === morningShifts.length - 1}
-                              onEdit={() => openEditModal(shift)}
-                              onMoveUp={() =>
-                                handleMoveShift(day.dayIndex, "morning", idx, -1)
-                              }
-                              onMoveDown={() =>
-                                handleMoveShift(day.dayIndex, "morning", idx, 1)
-                              }
-                            />
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Divider */}
-                  <div className="h-px bg-zinc-200 dark:bg-zinc-800 mx-2.5" />
-
-                  {/* Evening section */}
-                  <div className="p-2.5 space-y-1.5 flex-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-500 dark:text-indigo-400 flex items-center gap-1">
-                        <Moon className="w-3 h-3" />
-                        Evening ({eveningShifts.length})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => openCreateModal(day.dayIndex, "evening")}
-                        className="p-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-500 dark:text-indigo-400 transition-colors"
-                        title={`Add evening shift for ${day.dayName}`}
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    {eveningShifts.length === 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => openCreateModal(day.dayIndex, "evening")}
-                        className="w-full py-2 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 text-xs text-zinc-400 hover:text-indigo-400 hover:border-indigo-400/50 transition-colors"
-                      >
-                        + Add evening
-                      </button>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {eveningShifts.map((shift, idx) => {
-                          const hasConflict =
-                            shift.employee_id !== null &&
-                            bookedOffMap.has(`${shift.employee_id}:${day.iso}`);
-                          const isDouble =
-                            shift.employee_id !== null &&
-                            (employeeDayShifts.get(`${day.dayIndex}:${shift.employee_id}`)
-                              ?.length ?? 0) >= 2;
-                          return (
-                            <ShiftCard
-                              key={shift.id}
-                              shift={shift}
-                              hasConflict={hasConflict}
-                              isDouble={isDouble}
-                              isFirst={idx === 0}
-                              isLast={idx === eveningShifts.length - 1}
-                              onEdit={() => openEditModal(shift)}
-                              onMoveUp={() =>
-                                handleMoveShift(day.dayIndex, "evening", idx, -1)
-                              }
-                              onMoveDown={() =>
-                                handleMoveShift(day.dayIndex, "evening", idx, 1)
-                              }
-                            />
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Add / Edit Shift Modal */}
       {modal && (
@@ -653,7 +727,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-lg font-bold">
                   {modal.mode === "create" ? "Add Shift" : "Edit Shift"}
@@ -664,13 +738,38 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                   {modal.section === "morning" ? "Morning" : "Evening"}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setModal(null)}
-                className="p-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800"
-              >
-                <X className="w-5 h-5" />
-              </button>
+
+              <div className="flex items-center gap-1">
+                {modalShiftPosition && modalShiftPosition.total > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={modalShiftPosition.index === 0}
+                      onClick={() => handleMoveShiftInModal(-1)}
+                      className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-35"
+                      title="Move shift up"
+                    >
+                      <ArrowUp className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={modalShiftPosition.index === modalShiftPosition.total - 1}
+                      onClick={() => handleMoveShiftInModal(1)}
+                      className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-35"
+                      title="Move shift down"
+                    >
+                      <ArrowDown className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setModal(null)}
+                  className="p-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Live formatted text preview */}
@@ -766,7 +865,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
               )}
             </div>
 
-            {/* Step 2: Role (independent per shift) */}
+            {/* Step 2: Role */}
             <div className="space-y-2">
               <label className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
                 2. Role
@@ -934,82 +1033,6 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-function ShiftCard({
-  shift,
-  hasConflict,
-  isDouble,
-  isFirst,
-  isLast,
-  onEdit,
-  onMoveUp,
-  onMoveDown,
-}: {
-  shift: Shift;
-  hasConflict: boolean;
-  isDouble: boolean;
-  isFirst: boolean;
-  isLast: boolean;
-  onEdit: () => void;
-  onMoveUp: () => void;
-  onMoveDown: () => void;
-}) {
-  return (
-    <div
-      className={`group flex items-center justify-between gap-1 px-2 py-1.5 rounded-xl border text-xs transition-colors ${
-        hasConflict
-          ? "bg-red-500/15 border-red-500/50 text-red-700 dark:text-red-300"
-          : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 hover:border-amber-500/50"
-      }`}
-    >
-      <button
-        type="button"
-        onClick={onEdit}
-        className="flex-1 min-w-0 text-left flex items-center gap-1.5"
-        title={isDouble ? "Double shift — tap to edit" : "Tap to edit shift"}
-      >
-        {hasConflict && <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />}
-        <span className="truncate font-medium">{formatShiftCellText(shift)}</span>
-        {isDouble && !hasConflict && (
-          <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-orange-500/20 text-orange-600 dark:text-orange-400">
-            2x
-          </span>
-        )}
-      </button>
-
-      <div className="flex items-center gap-0.5 shrink-0 opacity-75 group-hover:opacity-100">
-        {!isFirst && (
-          <button
-            type="button"
-            onClick={onMoveUp}
-            className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800"
-            title="Move up"
-          >
-            <ArrowUp className="w-3 h-3" />
-          </button>
-        )}
-        {!isLast && (
-          <button
-            type="button"
-            onClick={onMoveDown}
-            className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800"
-            title="Move down"
-          >
-            <ArrowDown className="w-3 h-3" />
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={onEdit}
-          className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800"
-          title="Edit"
-        >
-          <Pencil className="w-3 h-3" />
-        </button>
-      </div>
     </div>
   );
 }
