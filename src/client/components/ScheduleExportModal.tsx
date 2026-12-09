@@ -3,6 +3,7 @@ import { Check, Copy, Download, Share2, X } from "lucide-react";
 import type { RoleDefinition, SheetConfig, Shift } from "../types";
 import { formatWeekTitle } from "../lib/dates";
 import { ensureScheduleFontsLoaded, renderScheduleToCanvas } from "../lib/scheduleCanvas";
+import { ZoomableCanvasPreview } from "./ZoomableCanvasPreview";
 
 interface ScheduleExportModalProps {
   weekStart: string;
@@ -160,16 +161,11 @@ export function ScheduleExportModal({
         </div>
       </div>
 
-      <div
-        className="flex-1 overflow-auto flex items-center justify-center"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <canvas
-          ref={canvasRef}
-          className="max-w-full max-h-full w-auto h-auto rounded-xl shadow-2xl bg-white"
-          aria-label="Exact schedule JPG export preview"
-        />
-      </div>
+      <ZoomableCanvasPreview
+        canvasRef={canvasRef}
+        ariaLabel="Exact schedule JPG export preview"
+        measureKey={`${weekStart}-${shifts.length}-${fontsReady}`}
+      />
     </div>
   );
 }

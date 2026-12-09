@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Download, Share2, X } from "lucide-react";
 import type { StockCountItem, StockSession } from "../types";
 import { renderStockToCanvas } from "../lib/stockCanvas";
+import { ZoomableCanvasPreview } from "./ZoomableCanvasPreview";
 
 interface StockExportModalProps {
   session: StockSession;
@@ -42,7 +43,7 @@ export function StockExportModal({
   };
 
   const fileName = lowOnly
-    ? `Tansen-Restock-${session.count_date}.png`
+    ? `Tansen-Order-Sheet-${session.count_date}.png`
     : `Tansen-Stock-${session.count_date}.png`;
 
   const handleDownload = async () => {
@@ -102,7 +103,9 @@ export function StockExportModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2">
-          <span className="font-bold text-sm sm:text-base">Export Stock PNG</span>
+          <span className="font-bold text-sm sm:text-base">
+            {lowOnly ? "Order Sheet" : "Export Stock PNG"}
+          </span>
           <div className="inline-flex rounded-lg bg-zinc-800 p-0.5 text-xs">
             <button
               type="button"
@@ -120,7 +123,7 @@ export function StockExportModal({
                 lowOnly ? "bg-red-500 text-white" : "text-zinc-300"
               }`}
             >
-              Low Only ({lowCount})
+              Order Sheet ({lowCount})
             </button>
           </div>
         </div>
@@ -175,17 +178,11 @@ export function StockExportModal({
         </div>
       </div>
 
-      {/* Scrollable Preview Canvas */}
-      <div
-        className="flex-1 overflow-auto flex items-start justify-center py-2"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <canvas
-          ref={canvasRef}
-          className="max-w-full w-auto h-auto rounded-xl shadow-2xl bg-white"
-          aria-label="Stock list PNG preview"
-        />
-      </div>
+      <ZoomableCanvasPreview
+        canvasRef={canvasRef}
+        ariaLabel="Stock list PNG preview"
+        measureKey={`${session.id}-${lowOnly}-${items.length}`}
+      />
     </div>
   );
 }

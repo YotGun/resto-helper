@@ -148,7 +148,7 @@ export function renderStockToCanvas(
   ctx.font = `800 30px ${UI_FONT}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  const title = lowOnly ? "Tansen Restock List (Low Stock)" : "Tansen Alcohol Inventory";
+  const title = lowOnly ? "Tansen Order Sheet" : "Tansen Alcohol Inventory";
   ctx.fillText(title, padX, padTop);
 
   // Subtitle: Date + optional note

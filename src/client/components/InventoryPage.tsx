@@ -5,7 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Copy,
+  ClipboardList,
   Download,
   Minus,
   Package,
@@ -50,9 +50,8 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
   const [selectedCat, setSelectedCat] = useState<number | "all">("all");
   const [search, setSearch] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
-  const [copiedOrder, setCopiedOrder] = useState(false);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
-  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportModalMode, setExportModalMode] = useState<"all" | "order" | null>(null);
   // Active string draft while typing decimals (e.g. "2.") so the decimal point never gets eaten
   const [editingInput, setEditingInput] = useState<{ drinkId: number; value: string } | null>(null);
 
@@ -323,24 +322,6 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
     return Array.from(map.values());
   }, [filteredItems]);
 
-  const handleCopyRestockList = async () => {
-    if (lowStockItems.length === 0 || !activeSession) return;
-    const lines = [
-      `Tansen Restock (${formatSessionDateLabel(activeSession.count_date)}):`,
-      ...lowStockItems.map((i) => {
-        const skuPart = i.sku ? ` [SKU ${i.sku}]` : "";
-        return `• ${i.name}${skuPart}: have ${i.quantity} (min ${i.low_stock_threshold})`;
-      }),
-    ];
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
-      setCopiedOrder(true);
-      setTimeout(() => setCopiedOrder(false), 2000);
-    } catch {
-      window.prompt("Copy restock list:", lines.join("\n"));
-    }
-  };
-
   return (
     <div className="space-y-4">
       {/* Top Bar — Mobile-First */}
@@ -398,7 +379,7 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
                 type="button"
                 onClick={async () => {
                   await flushPending();
-                  setExportModalOpen(true);
+                  setExportModalMode("all");
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-sm"
               >
@@ -465,20 +446,14 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
               <button
                 type="button"
                 disabled={lowStockItems.length === 0}
-                onClick={handleCopyRestockList}
+                onClick={async () => {
+                  await flushPending();
+                  setExportModalMode("order");
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-red-500/15 text-red-600 dark:text-red-400 hover:bg-red-500/25 disabled:opacity-35 disabled:pointer-events-none transition-colors"
               >
-                {copiedOrder ? (
-                  <>
-                    <Check className="w-3.5 h-3.5" />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Copy Order
-                  </>
-                )}
+                <ClipboardList className="w-3.5 h-3.5" />
+                Order Sheet
               </button>
             </div>
 
@@ -737,13 +712,13 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
         </div>
       )}
 
-      {/* Export PNG Modal */}
-      {exportModalOpen && activeSession && (
+      {/* Export PNG / Order Sheet Modal */}
+      {exportModalMode && activeSession && (
         <StockExportModal
           session={activeSession}
           items={items}
-          initialLowOnly={lowOnly}
-          onClose={() => setExportModalOpen(false)}
+          initialLowOnly={exportModalMode === "order"}
+          onClose={() => setExportModalMode(null)}
         />
       )}
 
