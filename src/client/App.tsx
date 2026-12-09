@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, setUnauthorizedHandler } from "./api";
+import { clearAppCache } from "./lib/cache";
 import type { AppSettings, AuthStatus, Employee } from "./types";
 import { useLiveSync, type SyncScope } from "./lib/useLiveSync";
 import { LockScreen } from "./components/LockScreen";
@@ -93,6 +94,7 @@ export function App() {
   );
 
   const handleLock = async () => {
+    clearAppCache();
     await api.logout().catch(() => {});
     setAuth((prev) => (prev ? { ...prev, authenticated: false } : null));
   };

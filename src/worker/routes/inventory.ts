@@ -3,6 +3,7 @@ import { Hono } from "hono";
 const inventoryRoutes = new Hono<{ Bindings: Env }>();
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^\d{2}:\d{2}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const MAX_IMAGE_LEN = 260_000; // ~190KB compressed thumbnail data URL
 
@@ -305,15 +306,24 @@ inventoryRoutes.post("/drinks/reorder", async (c) => {
 
 inventoryRoutes.get("/sessions", async (c) => {
   const res = await c.env.DB.prepare(
-    `SELECT id, count_date, note, created_at
-     FROM stock_sessions
-     ORDER BY count_date DESC, id DESC`
+    `SELECT s.id,
+            s.count_date,
+            s.count_time,
+            s.note,
+            s.created_at,
+            (SELECT COUNT(*) FROM stock_counts sc WHERE sc.session_id = s.id AND sc.quantity > 0) AS counted_items,
+            (SELECT COUNT(*) FROM drink_catalog d
+              LEFT JOIN stock_counts sc ON sc.drink_id = d.id AND sc.session_id = s.id
+              WHERE d.low_stock_threshold > 0 AND COALESCE(sc.quantity, 0) < d.low_stock_threshold
+            ) AS low_count
+     FROM stock_sessions s
+     ORDER BY s.count_date DESC, s.count_time DESC, s.id DESC`
   ).all();
   return c.json({ sessions: res.results ?? [] });
 });
 
 inventoryRoutes.post("/sessions", async (c) => {
-  let body: { count_date?: string; note?: string };
+  let body: { count_date?: string; count_time?: string; note?: string };
   try {
     body = await c.req.json();
   } catch {
@@ -324,14 +334,16 @@ inventoryRoutes.post("/sessions", async (c) => {
   if (!DATE_RE.test(countDate)) {
     return c.json({ error: "Valid YYYY-MM-DD date is required." }, 400);
   }
+  const rawTime = body.count_time?.trim() ?? "";
+  const countTime = TIME_RE.test(rawTime) ? rawTime : "";
   const note = (body.note ?? "").trim().slice(0, 120);
 
   const session = await c.env.DB.prepare(
-    `INSERT INTO stock_sessions (count_date, note)
-     VALUES (?, ?)
-     RETURNING id, count_date, note, created_at`
+    `INSERT INTO stock_sessions (count_date, count_time, note)
+     VALUES (?, ?, ?)
+     RETURNING id, count_date, count_time, note, created_at`
   )
-    .bind(countDate, note)
+    .bind(countDate, countTime, note)
     .first();
   return c.json({ session }, 201);
 });
@@ -348,7 +360,7 @@ inventoryRoutes.get("/sessions/:id", async (c) => {
   if (!Number.isInteger(id)) return c.json({ error: "Invalid ID" }, 400);
 
   const session = await c.env.DB.prepare(
-    "SELECT id, count_date, note, created_at FROM stock_sessions WHERE id = ?"
+    "SELECT id, count_date, count_time, note, created_at FROM stock_sessions WHERE id = ?"
   )
     .bind(id)
     .first();

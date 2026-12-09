@@ -79,8 +79,11 @@ export interface DrinkCatalogItem {
 export interface StockSession {
   id: number;
   count_date: string; // YYYY-MM-DD
+  count_time?: string; // HH:MM
   note: string;
   created_at: string;
+  counted_items?: number;
+  low_count?: number;
 }
 
 export interface StockCountItem {

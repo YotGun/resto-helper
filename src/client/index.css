@@ -35,3 +35,12 @@
   user-select: none;
   -webkit-user-select: none;
 }
+
+/* Hide scrollbars cleanly across all desktop & mobile browsers while keeping scroll/pan active */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

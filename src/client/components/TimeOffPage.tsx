@@ -10,6 +10,7 @@ import {
   formatShortDate,
   getMonthCalendarDays,
 } from "../lib/dates";
+import { getCached, setCached } from "../lib/cache";
 
 interface TimeOffPageProps {
   employees: Employee[];
@@ -26,8 +27,12 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
   const [note, setNote] = useState("");
   const [rangeStart, setRangeStart] = useState<string | null>(null);
   const [rangeMode, setRangeMode] = useState(false);
-  const [entries, setEntries] = useState<TimeOffEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [entries, setEntries] = useState<TimeOffEntry[]>(() => {
+    const days = getMonthCalendarDays(today.getFullYear(), today.getMonth());
+    if (days.length === 0) return [];
+    return getCached<TimeOffEntry[]>(`timeoff:${days[0].iso}:${days[days.length - 1].iso}`) ?? [];
+  });
+  const [loading, setLoading] = useState(() => entries.length === 0);
   const [saving, setSaving] = useState(false);
   const [focusedDate, setFocusedDate] = useState<string | null>(null);
 
@@ -36,12 +41,22 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
   const loadMonth = useCallback(
     async (silent = false) => {
       if (calDays.length === 0) return;
-      if (!silent) setLoading(true);
+      const start = calDays[0].iso;
+      const end = calDays[calDays.length - 1].iso;
+      const cacheKey = `timeoff:${start}:${end}`;
+      if (!silent) {
+        const cached = getCached<TimeOffEntry[]>(cacheKey);
+        if (cached) {
+          setEntries(cached);
+          setLoading(false);
+        } else {
+          setLoading(true);
+        }
+      }
       try {
-        const start = calDays[0].iso;
-        const end = calDays[calDays.length - 1].iso;
         const res = await api.getTimeOff(start, end);
         setEntries(res.timeOff);
+        setCached(cacheKey, res.timeOff);
       } finally {
         if (!silent) setLoading(false);
       }
@@ -164,13 +179,13 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
               <CalendarOff className="w-5 h-5 text-amber-500" />
               Booked-Off Calendar
             </h2>
-            <p className="text-sm text-zinc-500 dark:text-zinc-400">
-              {selectedEmployee
-                ? rangeMode
+            {selectedEmployee && (
+              <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                {rangeMode
                   ? `Tap a start date then an end date to book ${selectedEmployee.name} off.`
-                  : `Tap any date on the calendar to toggle ${selectedEmployee.name} booked off.`
-                : "Select an employee below to mark their booked-off days, or tap any date to inspect."}
-            </p>
+                  : `Tap any date on the calendar to toggle ${selectedEmployee.name} booked off.`}
+              </p>
+            )}
           </div>
 
           {selectedEmployee && (

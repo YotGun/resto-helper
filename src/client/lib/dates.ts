@@ -148,3 +148,34 @@ export function formatRelativeTime(sqliteUtc: string): string {
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
   return `${Math.floor(diffSec / 86400)}d ago`;
 }
+
+/** Returns local "HH:MM" (24-hour) for <input type="time"> */
+export function formatCurrentTimeInput(date: Date = new Date()): string {
+  const h = String(date.getHours()).padStart(2, "0");
+  const m = String(date.getMinutes()).padStart(2, "0");
+  return `${h}:${m}`;
+}
+
+/** Formats "HH:MM" or falls back to SQLite UTC created_at as local "h:mm AM/PM" */
+export function formatSessionTime(countTime?: string, createdAt?: string): string {
+  if (countTime && /^\d{2}:\d{2}$/.test(countTime)) {
+    const [hStr, mStr] = countTime.split(":");
+    const h = Number(hStr);
+    const m = Number(mStr);
+    if (Number.isFinite(h) && Number.isFinite(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      const period = h >= 12 ? "PM" : "AM";
+      const h12 = h % 12 === 0 ? 12 : h % 12;
+      return `${h12}:${String(m).padStart(2, "0")} ${period}`;
+    }
+  }
+  if (createdAt) {
+    const dt = new Date(createdAt.includes("T") ? createdAt : createdAt.replace(" ", "T") + "Z");
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.toLocaleTimeString("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+      });
+    }
+  }
+  return "";
+}

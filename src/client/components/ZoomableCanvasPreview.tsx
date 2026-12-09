@@ -16,7 +16,9 @@ export function ZoomableCanvasPreview({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useState(1);
   const [baseSize, setBaseSize] = useState<{ w: number; h: number }>({ w: 800, h: 400 });
+  const [dragging, setDragging] = useState(false);
   const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+  const dragRef = useRef<{ startX: number; startY: number; scrollLeft: number; scrollTop: number } | null>(null);
   const lastTapRef = useRef<number>(0);
 
   useEffect(() => {
@@ -48,6 +50,43 @@ export function ZoomableCanvasPreview({
   }, [canvasRef, measureKey]);
 
   const clampZoom = (z: number) => Math.min(4, Math.max(1, Math.round(z * 100) / 100));
+
+  // Google-Maps-style scrollwheel zoom (plain scroll zooms in/out around cursor)
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const baseSizeRef = useRef(baseSize);
+  baseSizeRef.current = baseSize;
+
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const prevZoom = zoomRef.current;
+      // Smooth multiplicative zoom per scroll notch
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const nextZoom = clampZoom(prevZoom * factor);
+      if (nextZoom === prevZoom) return;
+
+      const rect = vp.getBoundingClientRect();
+      const cursorX = e.clientX - rect.left;
+      const cursorY = e.clientY - rect.top;
+
+      // Anchor scroll around cursor position so zooming feels like Google Maps
+      const contentX = (vp.scrollLeft + cursorX) / prevZoom;
+      const contentY = (vp.scrollTop + cursorY) / prevZoom;
+
+      setZoom(nextZoom);
+      requestAnimationFrame(() => {
+        vp.scrollLeft = Math.max(0, contentX * nextZoom - cursorX);
+        vp.scrollTop = Math.max(0, contentY * nextZoom - cursorY);
+      });
+    };
+
+    vp.addEventListener("wheel", onWheel, { passive: false });
+    return () => vp.removeEventListener("wheel", onWheel);
+  }, []);
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length === 2) {
@@ -81,6 +120,32 @@ export function ZoomableCanvasPreview({
     }
   };
 
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (zoom <= 1.01) return;
+    const vp = viewportRef.current;
+    if (!vp) return;
+    setDragging(true);
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      scrollLeft: vp.scrollLeft,
+      scrollTop: vp.scrollTop,
+    };
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    const vp = viewportRef.current;
+    if (!vp) return;
+    vp.scrollLeft = dragRef.current.scrollLeft - (e.clientX - dragRef.current.startX);
+    vp.scrollTop = dragRef.current.scrollTop - (e.clientY - dragRef.current.startY);
+  };
+
+  const stopDrag = () => {
+    dragRef.current = null;
+    setDragging(false);
+  };
+
   const displayW = Math.round(baseSize.w * zoom);
   const displayH = Math.round(baseSize.h * zoom);
 
@@ -89,15 +154,21 @@ export function ZoomableCanvasPreview({
       className="flex-1 min-h-0 flex flex-col gap-2"
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Scrollable / Pinch-Zoomable Viewport */}
+      {/* Scrollable / Pinch-Zoomable / Drag-to-Pan Viewport (scrollbars hidden) */}
       <div
         ref={viewportRef}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={stopDrag}
+        onMouseLeave={stopDrag}
         onDoubleClick={() => setZoom((z) => (z > 1.2 ? 1 : 2.2))}
         style={{ touchAction: "pan-x pan-y" }}
-        className="flex-1 min-h-0 overflow-auto rounded-xl bg-zinc-950/50 border border-white/10 flex p-2"
+        className={`no-scrollbar flex-1 min-h-0 overflow-auto rounded-xl bg-zinc-950/50 border border-white/10 flex p-2 select-none ${
+          zoom > 1.01 ? (dragging ? "cursor-grabbing" : "cursor-grab") : ""
+        }`}
       >
         <div
           className="m-auto shrink-0"

@@ -33,6 +33,7 @@ import {
   getWeekDates,
 } from "../lib/dates";
 import { formatShiftCellText } from "../lib/scheduleCanvas";
+import { getCached, setCached } from "../lib/cache";
 import { ScheduleExportModal } from "./ScheduleExportModal";
 
 interface SchedulePageProps {
@@ -62,9 +63,16 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
   const [weekStart, setWeekStart] = useState<string>(() =>
     addDaysIso(getMondayOfWeek(), 7)
   );
-  const [shifts, setShifts] = useState<Shift[]>([]);
-  const [timeOff, setTimeOff] = useState<TimeOffEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialScheduleCache = useMemo(
+    () => getCached<{ shifts: Shift[]; timeOff: TimeOffEntry[] }>(`schedule:${weekStart}`),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [shifts, setShifts] = useState<Shift[]>(() => initialScheduleCache?.shifts ?? []);
+  const [timeOff, setTimeOff] = useState<TimeOffEntry[]>(
+    () => initialScheduleCache?.timeOff ?? []
+  );
+  const [loading, setLoading] = useState(!initialScheduleCache);
   const [exportOpen, setExportOpen] = useState(false);
   const [modal, setModal] = useState<ShiftModalState | null>(null);
   const [modalError, setModalError] = useState("");
@@ -75,9 +83,16 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
   const [zoom, setZoom] = useState<number>(1);
   const [fitScale, setFitScale] = useState<number>(1);
   const [tableSize, setTableSize] = useState<{ w: number; h: number }>({ w: 1380, h: 640 });
+  const [panning, setPanning] = useState(false);
   const scrollWrapRef = useRef<HTMLDivElement | null>(null);
   const tableInnerRef = useRef<HTMLDivElement | null>(null);
   const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+  const dragPanRef = useRef<{
+    startX: number;
+    scrollLeft: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
 
   const weekDates = useMemo(() => getWeekDates(weekStart), [weekStart]);
 
@@ -93,6 +108,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
       setTableSize({ w: contentW, h: contentH });
       const nextFit = Math.min(1, Math.max(0.25, containerW / contentW));
       setFitScale(nextFit);
+      setZoom((z) => (z < nextFit ? nextFit : z));
     };
 
     measure();
@@ -105,9 +121,84 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
   const isFitted = Math.abs(zoom - fitScale) < 0.02 && fitScale < 0.99;
 
   const clampZoom = useCallback(
-    (z: number) => Math.min(1.2, Math.max(Math.min(0.25, fitScale), Math.round(z * 100) / 100)),
+    (z: number) => Math.min(1.5, Math.max(fitScale, Math.round(z * 100) / 100)),
     [fitScale]
   );
+
+  // Google-Maps-style plain scrollwheel zoom on the schedule grid
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const clampZoomRef = useRef(clampZoom);
+  clampZoomRef.current = clampZoom;
+
+  useEffect(() => {
+    const el = scrollWrapRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const prevZoom = zoomRef.current;
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const nextZoom = clampZoomRef.current(prevZoom * factor);
+      if (nextZoom === prevZoom) return;
+
+      const rect = el.getBoundingClientRect();
+      const cursorX = e.clientX - rect.left;
+      const contentX = (el.scrollLeft + cursorX) / prevZoom;
+
+      setZoom(nextZoom);
+      requestAnimationFrame(() => {
+        el.scrollLeft = Math.max(0, contentX * nextZoom - cursorX);
+      });
+    };
+
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [loading]);
+
+  const handleScheduleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const el = scrollWrapRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+    dragPanRef.current = {
+      startX: e.clientX,
+      scrollLeft: el.scrollLeft,
+      moved: false,
+    };
+  };
+
+  const handleScheduleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const d = dragPanRef.current;
+    const el = scrollWrapRef.current;
+    if (!d || !el) return;
+    const dx = e.clientX - d.startX;
+    if (!d.moved && Math.abs(dx) > 5) {
+      d.moved = true;
+      setPanning(true);
+    }
+    if (d.moved) {
+      el.scrollLeft = d.scrollLeft - dx;
+    }
+  };
+
+  const stopSchedulePan = () => {
+    if (dragPanRef.current?.moved) {
+      suppressClickRef.current = true;
+      requestAnimationFrame(() => {
+        suppressClickRef.current = false;
+      });
+    }
+    dragPanRef.current = null;
+    setPanning(false);
+  };
+
+  const handleScheduleClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressClickRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressClickRef.current = false;
+    }
+  };
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length === 2) {
@@ -136,17 +227,36 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
 
   const loadSchedule = useCallback(
     async (silent = false) => {
-      if (!silent) setLoading(true);
+      if (!silent) {
+        const cached = getCached<{ shifts: Shift[]; timeOff: TimeOffEntry[] }>(
+          `schedule:${weekStart}`
+        );
+        if (cached) {
+          setShifts(cached.shifts);
+          setTimeOff(cached.timeOff);
+          setLoading(false);
+        } else {
+          setLoading(true);
+        }
+      }
       try {
         const res = await api.getSchedule(weekStart);
         setShifts(res.shifts);
         setTimeOff(res.timeOff);
+        setCached(`schedule:${weekStart}`, { shifts: res.shifts, timeOff: res.timeOff });
       } finally {
         if (!silent) setLoading(false);
       }
     },
     [weekStart]
   );
+
+  // Keep cache fresh whenever local mutations update shifts
+  useEffect(() => {
+    if (!loading) {
+      setCached(`schedule:${weekStart}`, { shifts, timeOff });
+    }
+  }, [weekStart, shifts, timeOff, loading]);
 
   useEffect(() => {
     loadSchedule(false);
@@ -492,7 +602,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
           >
             <Copy className="w-3.5 h-3.5" />
             <span className="hidden xs:inline">Copy Last Week</span>
-            <span className="xs:hidden">Copy Prev</span>
+            <span className="xs:hidden">Copy Previous</span>
           </button>
 
           {shifts.length > 0 && (
@@ -551,7 +661,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                 <button
                   type="button"
                   onClick={() => setZoom((z) => clampZoom(z - 0.15))}
-                  disabled={zoom <= Math.min(0.25, fitScale) + 0.01}
+                  disabled={zoom <= fitScale + 0.01}
                   className="p-1.5 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-35 transition-colors"
                   aria-label="Zoom out schedule"
                   title="Zoom out"
@@ -576,7 +686,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                 <button
                   type="button"
                   onClick={() => setZoom((z) => clampZoom(z + 0.15))}
-                  disabled={zoom >= 1.19}
+                  disabled={zoom >= 1.49}
                   className="p-1.5 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-35 transition-colors"
                   aria-label="Zoom in schedule"
                   title="Zoom in"
@@ -602,8 +712,15 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
+            onMouseDown={handleScheduleMouseDown}
+            onMouseMove={handleScheduleMouseMove}
+            onMouseUp={stopSchedulePan}
+            onMouseLeave={stopSchedulePan}
+            onClickCapture={handleScheduleClickCapture}
             style={{ touchAction: "pan-x pan-y" }}
-            className="overflow-x-auto overscroll-x-contain"
+            className={`no-scrollbar overflow-x-auto overscroll-x-contain ${
+              panning ? "cursor-grabbing select-none" : ""
+            }`}
           >
             <div
               style={

@@ -220,10 +220,10 @@ export const api = {
 
   // Dated Stock Count Sessions
   getStockSessions: () => request<{ sessions: StockSession[] }>("/api/inventory/sessions"),
-  createStockSession: (count_date: string, note = "") =>
+  createStockSession: (count_date: string, note = "", count_time = "") =>
     request<{ session: StockSession; alreadyExists?: boolean }>("/api/inventory/sessions", {
       method: "POST",
-      body: JSON.stringify({ count_date, note }),
+      body: JSON.stringify({ count_date, count_time, note }),
     }),
   deleteStockSession: (id: number) =>
     request<{ ok: boolean }>(`/api/inventory/sessions/${id}`, { method: "DELETE" }),

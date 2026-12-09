@@ -13,6 +13,7 @@ import {
 import { api, ApiError } from "../api";
 import type { DrinkCatalogItem, DrinkCategory } from "../types";
 import { compressDrinkImage } from "../lib/imageUtils";
+import { getCached, setCached } from "../lib/cache";
 
 const CATEGORY_COLORS = [
   "#dc2626", // Red
@@ -36,9 +37,18 @@ interface DrinkModalState {
 }
 
 export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
-  const [categories, setCategories] = useState<DrinkCategory[]>([]);
-  const [drinks, setDrinks] = useState<DrinkCatalogItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialDrinksCache = useMemo(
+    () =>
+      getCached<{ categories: DrinkCategory[]; drinks: DrinkCatalogItem[] }>("drinks-catalog"),
+    []
+  );
+  const [categories, setCategories] = useState<DrinkCategory[]>(
+    () => initialDrinksCache?.categories ?? []
+  );
+  const [drinks, setDrinks] = useState<DrinkCatalogItem[]>(
+    () => initialDrinksCache?.drinks ?? []
+  );
+  const [loading, setLoading] = useState(!initialDrinksCache);
   const [selectedCat, setSelectedCat] = useState<number | "all">("all");
   const [search, setSearch] = useState("");
 
@@ -55,11 +65,23 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
   const [catError, setCatError] = useState("");
 
   const loadDrinks = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
+    if (!silent) {
+      const cached = getCached<{ categories: DrinkCategory[]; drinks: DrinkCatalogItem[] }>(
+        "drinks-catalog"
+      );
+      if (cached) {
+        setCategories(cached.categories);
+        setDrinks(cached.drinks);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+    }
     try {
       const res = await api.getDrinks();
       setCategories(res.categories);
       setDrinks(res.drinks);
+      setCached("drinks-catalog", { categories: res.categories, drinks: res.drinks });
     } finally {
       if (!silent) setLoading(false);
     }
@@ -264,9 +286,6 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
               <Wine className="w-5 h-5 text-amber-500" />
               Drink List ({drinks.length})
             </h2>
-            <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400">
-              Master catalog with categories, SKUs, photos, and low-stock warnings.
-            </p>
           </div>
 
           <button
@@ -564,9 +583,6 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
                 <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
                   Drink Photo (Optional)
                 </div>
-                <p className="text-xs text-zinc-500">
-                  Helps staff recognize bottles quickly when counting.
-                </p>
                 <div className="flex items-center gap-2 pt-0.5">
                   <button
                     type="button"
