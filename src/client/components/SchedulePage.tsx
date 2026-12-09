@@ -300,7 +300,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
       : settings.timePresets.evening
     : [];
 
-  // Track all shifts per employee per day so we can highlight double shifts (non-blocking)
+  // Track all shifts per employee per day so we can show a subtle 2x badge in the overview
   const employeeDayShifts = useMemo(() => {
     const map = new Map<string, Shift[]>();
     for (const s of shifts) {
@@ -312,29 +312,6 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     }
     return map;
   }, [shifts]);
-
-  const modalOtherSectionShifts = useMemo(() => {
-    if (!modal) return new Map<number, Shift>();
-    const otherSection: ShiftSection = modal.section === "morning" ? "evening" : "morning";
-    const list = shiftsByDaySection.get(`${modal.dayIndex}:${otherSection}`) ?? [];
-    const map = new Map<number, Shift>();
-    for (const s of list) {
-      if (s.id !== modal.shiftId && s.employee_id !== null) {
-        map.set(s.employee_id, s);
-      }
-    }
-    return map;
-  }, [modal, shiftsByDaySection]);
-
-  const modalSelectedDoubleShift = useMemo(() => {
-    if (!modal || modal.isCustomPerson || !modal.employeeId) return null;
-    const otherShift = modalOtherSectionShifts.get(modal.employeeId);
-    if (otherShift) return otherShift;
-    const sameList = shiftsByDaySection.get(`${modal.dayIndex}:${modal.section}`) ?? [];
-    return (
-      sameList.find((s) => s.id !== modal.shiftId && s.employee_id === modal.employeeId) ?? null
-    );
-  }, [modal, modalOtherSectionShifts, shiftsByDaySection]);
 
   const modalAlreadyScheduledIds = useMemo(() => {
     if (!modal) return new Set<number>();
@@ -746,8 +723,6 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                     const bookedOff = bookedOffMap.get(`${emp.id}:${modalDateIso}`);
                     const selected = modal.employeeId === emp.id;
                     const alreadyOn = modalAlreadyScheduledIds.has(emp.id);
-                    const otherSectionShift = modalOtherSectionShifts.get(emp.id);
-                    const willBeDouble = Boolean(otherSectionShift) || alreadyOn;
                     return (
                       <button
                         key={emp.id}
@@ -759,42 +734,29 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                         title={
                           bookedOff
                             ? `Booked off${bookedOff.note ? `: ${bookedOff.note}` : ""}`
-                            : otherSectionShift
-                              ? `Already scheduled on ${otherSectionShift.section} (${otherSectionShift.time_str}) — will be a double shift`
-                              : alreadyOn
-                                ? "Already scheduled in this section"
-                                : emp.name
+                            : alreadyOn
+                              ? "Already scheduled in this section"
+                              : emp.name
                         }
                         className={`px-2.5 py-2 rounded-xl text-xs font-medium text-left transition-all border ${
                           bookedOff
                             ? "bg-red-500/5 border-red-500/20 text-zinc-400 dark:text-zinc-600 cursor-not-allowed line-through"
                             : selected
                               ? "bg-amber-500 border-amber-500 text-zinc-950 font-semibold shadow-sm"
-                              : willBeDouble
-                                ? "bg-orange-500/10 border-orange-500/40 hover:border-orange-500"
-                                : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 hover:border-amber-500/60"
+                              : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 hover:border-amber-500/60"
                         }`}
                       >
                         <div className="truncate">{emp.name}</div>
                         {bookedOff && (
                           <div className="text-[10px] text-red-500 no-underline">Booked off</div>
                         )}
-                        {!bookedOff && otherSectionShift && (
+                        {!bookedOff && alreadyOn && (
                           <div
-                            className={`text-[10px] font-semibold ${
-                              selected ? "text-zinc-900" : "text-orange-500 dark:text-orange-400"
+                            className={`text-[10px] ${
+                              selected ? "text-zinc-900" : "text-amber-500"
                             }`}
                           >
-                            Double ({otherSectionShift.section === "morning" ? "AM" : "PM"})
-                          </div>
-                        )}
-                        {!bookedOff && !otherSectionShift && alreadyOn && (
-                          <div
-                            className={`text-[10px] font-semibold ${
-                              selected ? "text-zinc-900" : "text-orange-500 dark:text-orange-400"
-                            }`}
-                          >
-                            Already on
+                            On shift
                           </div>
                         )}
                       </button>
@@ -929,18 +891,6 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
               )}
             </div>
 
-            {modalSelectedDoubleShift && (
-              <div className="px-3.5 py-2.5 rounded-xl bg-orange-500/15 border border-orange-500/35 text-orange-700 dark:text-orange-300 text-xs flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-orange-500" />
-                <span>
-                  <strong>Double shift notice:</strong>{" "}
-                  {employees.find((e) => e.id === modal.employeeId)?.name} is already scheduled on{" "}
-                  {modalSelectedDoubleShift.section} ({modalSelectedDoubleShift.time_str}). You can
-                  still save if a double is needed.
-                </span>
-              </div>
-            )}
-
             {modalError && (
               <div className="px-3 py-2 rounded-xl bg-red-500/15 text-red-600 dark:text-red-400 text-xs font-medium">
                 {modalError}
@@ -1012,9 +962,7 @@ function ShiftCard({
       className={`group flex items-center justify-between gap-1 px-2 py-1.5 rounded-xl border text-xs transition-colors ${
         hasConflict
           ? "bg-red-500/15 border-red-500/50 text-red-700 dark:text-red-300"
-          : isDouble
-            ? "bg-orange-500/10 border-orange-500/40 hover:border-orange-500"
-            : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 hover:border-amber-500/50"
+          : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 hover:border-amber-500/50"
       }`}
     >
       <button
@@ -1026,7 +974,7 @@ function ShiftCard({
         {hasConflict && <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />}
         <span className="truncate font-medium">{formatShiftCellText(shift)}</span>
         {isDouble && !hasConflict && (
-          <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-orange-500/20 text-orange-600 dark:text-orange-300">
+          <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
             2x
           </span>
         )}
