@@ -974,7 +974,7 @@ function ShiftCard({
         {hasConflict && <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />}
         <span className="truncate font-medium">{formatShiftCellText(shift)}</span>
         {isDouble && !hasConflict && (
-          <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+          <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-orange-500/20 text-orange-600 dark:text-orange-400">
             2x
           </span>
         )}

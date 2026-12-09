@@ -7,9 +7,10 @@ import {
   Package,
   Settings,
   Sun,
+  Wine,
 } from "lucide-react";
 
-export type AppTab = "schedule" | "timeoff" | "inventory" | "settings";
+export type AppTab = "schedule" | "timeoff" | "inventory" | "drinks" | "settings";
 
 interface LayoutProps {
   activeTab: AppTab;
@@ -25,6 +26,7 @@ const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ 
   { id: "schedule", label: "Schedule", icon: CalendarDays },
   { id: "timeoff", label: "Booked Off", icon: CalendarOff },
   { id: "inventory", label: "Stock", icon: Package },
+  { id: "drinks", label: "Drinks", icon: Wine },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -117,8 +119,8 @@ export function Layout({
       </main>
 
       {/* Mobile bottom tab bar */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 backdrop-blur-md bg-white/95 dark:bg-zinc-950/95 border-t border-zinc-200 dark:border-zinc-800 px-2 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
-        <div className="grid grid-cols-4 gap-1">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 backdrop-blur-md bg-white/95 dark:bg-zinc-950/95 border-t border-zinc-200 dark:border-zinc-800 px-1.5 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
+        <div className="grid grid-cols-5 gap-0.5">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
             return (

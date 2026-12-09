@@ -1,14 +1,20 @@
 import type {
   AppSettings,
   AuthStatus,
+  DrinkCatalogItem,
   Employee,
-  InventoryCategory,
-  InventoryItem,
-  InventoryLog,
   Shift,
   ShiftSection,
+  StockCountItem,
+  StockSession,
   TimeOffEntry,
 } from "./types";
+
+// Unique per-tab client ID so live-sync ignores self-echoes while other devices update immediately
+export const CLIENT_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 let onUnauthorizedCallback: (() => void) | null = null;
 
@@ -31,6 +37,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     credentials: "same-origin",
     headers: {
       "Content-Type": "application/json",
+      "X-Client-Id": CLIENT_ID,
       ...(init?.headers ?? {}),
     },
     ...init,
@@ -162,62 +169,53 @@ export const api = {
   clearWeek: (weekStart: string) =>
     request<{ ok: boolean }>(`/api/schedules/${weekStart}`, { method: "DELETE" }),
 
-  // Inventory
-  getInventory: () =>
-    request<{
-      categories: InventoryCategory[];
-      items: InventoryItem[];
-      recentLogs: InventoryLog[];
-    }>("/api/inventory"),
-  createCategory: (name: string) =>
-    request<{ category: InventoryCategory }>("/api/inventory/categories", {
-      method: "POST",
-      body: JSON.stringify({ name }),
-    }),
-  updateCategory: (id: number, name: string) =>
-    request<{ category: InventoryCategory }>(`/api/inventory/categories/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ name }),
-    }),
-  deleteCategory: (id: number) =>
-    request<{ ok: boolean }>(`/api/inventory/categories/${id}`, { method: "DELETE" }),
-  createItem: (payload: {
-    category_id: number;
+  // Drink Catalog
+  getDrinks: () => request<{ drinks: DrinkCatalogItem[] }>("/api/inventory/drinks"),
+  createDrink: (payload: {
     name: string;
-    unit: string;
-    quantity: number;
-    par_level: number;
+    low_stock_threshold: number;
+    image_data?: string;
   }) =>
-    request<{ item: InventoryItem }>("/api/inventory/items", {
+    request<{ drink: DrinkCatalogItem }>("/api/inventory/drinks", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  updateItem: (
+  updateDrink: (
     id: number,
     payload: Partial<{
-      category_id: number;
       name: string;
-      unit: string;
-      quantity: number;
-      par_level: number;
+      low_stock_threshold: number;
+      image_data: string;
     }>
   ) =>
-    request<{ item: InventoryItem }>(`/api/inventory/items/${id}`, {
+    request<{ drink: DrinkCatalogItem }>(`/api/inventory/drinks/${id}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
-  adjustItem: (id: number, delta: number) =>
-    request<{ item: InventoryItem }>(`/api/inventory/items/${id}/adjust`, {
+  deleteDrink: (id: number) =>
+    request<{ ok: boolean }>(`/api/inventory/drinks/${id}`, { method: "DELETE" }),
+  reorderDrinks: (orderedIds: number[]) =>
+    request<{ ok: boolean }>("/api/inventory/drinks/reorder", {
       method: "POST",
-      body: JSON.stringify({ delta }),
+      body: JSON.stringify({ orderedIds }),
     }),
-  bulkCount: (counts: Array<{ id: number; quantity: number }>) =>
-    request<{ ok: boolean; updated: number }>("/api/inventory/bulk-count", {
+
+  // Dated Stock Count Sessions
+  getStockSessions: () => request<{ sessions: StockSession[] }>("/api/inventory/sessions"),
+  createStockSession: (count_date: string, note = "") =>
+    request<{ session: StockSession; alreadyExists?: boolean }>("/api/inventory/sessions", {
       method: "POST",
+      body: JSON.stringify({ count_date, note }),
+    }),
+  deleteStockSession: (id: number) =>
+    request<{ ok: boolean }>(`/api/inventory/sessions/${id}`, { method: "DELETE" }),
+  getStockSessionDetail: (id: number) =>
+    request<{ session: StockSession; items: StockCountItem[] }>(`/api/inventory/sessions/${id}`),
+  saveStockCounts: (sessionId: number, counts: Array<{ drink_id: number; quantity: number }>) =>
+    request<{ ok: boolean; saved: number }>(`/api/inventory/sessions/${sessionId}/counts`, {
+      method: "PUT",
       body: JSON.stringify({ counts }),
     }),
-  deleteItem: (id: number) =>
-    request<{ ok: boolean }>(`/api/inventory/items/${id}`, { method: "DELETE" }),
 
   // Settings
   getSettings: () => request<AppSettings>("/api/settings"),

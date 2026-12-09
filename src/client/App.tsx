@@ -7,6 +7,7 @@ import { Layout, type AppTab } from "./components/Layout";
 import { SchedulePage } from "./components/SchedulePage";
 import { TimeOffPage } from "./components/TimeOffPage";
 import { InventoryPage } from "./components/InventoryPage";
+import { DrinksPage } from "./components/DrinksPage";
 import { SettingsPage } from "./components/SettingsPage";
 
 export function App() {
@@ -142,8 +143,12 @@ export function App() {
             <TimeOffPage employees={employees} syncTick={timeOffSyncTick} />
           )}
           {activeTab === "inventory" && (
-            <InventoryPage syncTick={inventorySyncTick} />
+            <InventoryPage
+              syncTick={inventorySyncTick}
+              onGoToDrinks={() => setActiveTab("drinks")}
+            />
           )}
+          {activeTab === "drinks" && <DrinksPage syncTick={inventorySyncTick} />}
           {activeTab === "settings" && (
             <SettingsPage
               employees={employees}

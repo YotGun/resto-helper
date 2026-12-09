@@ -5,6 +5,7 @@ export type SyncScope = "schedule" | "timeoff" | "inventory" | "employees" | "se
 export interface SyncEvent {
   type: "sync";
   scope: SyncScope;
+  senderId?: string;
   ts: number;
 }
 

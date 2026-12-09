@@ -63,9 +63,10 @@ app.use("/api/*", async (c, next) => {
   ) {
     const scope = scopeFromPath(c.req.path);
     if (scope && c.env.SYNC_HUB) {
+      const senderId = c.req.header("X-Client-Id") || undefined;
       const stub = c.env.SYNC_HUB.getByName("tansen-main");
       c.executionCtx.waitUntil(
-        stub.broadcast({ type: "sync", scope, ts: Date.now() }).catch(() => {})
+        stub.broadcast({ type: "sync", scope, senderId, ts: Date.now() }).catch(() => {})
       );
     }
   }

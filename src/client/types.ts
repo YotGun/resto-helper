@@ -56,28 +56,27 @@ export interface AppSettings {
   timePresets: TimePresets;
 }
 
-export interface InventoryCategory {
+export interface DrinkCatalogItem {
   id: number;
   name: string;
+  low_stock_threshold: number;
+  image_data: string;
   sort_order: number;
 }
 
-export interface InventoryItem {
+export interface StockSession {
   id: number;
-  category_id: number;
-  name: string;
-  unit: string;
-  quantity: number;
-  par_level: number;
-  sort_order: number;
-  updated_at: string;
-}
-
-export interface InventoryLog {
-  id: number;
-  item_id: number;
-  item_name: string;
-  previous_qty: number;
-  new_qty: number;
+  count_date: string; // YYYY-MM-DD
+  note: string;
   created_at: string;
+}
+
+export interface StockCountItem {
+  drink_id: number;
+  name: string;
+  low_stock_threshold: number;
+  image_data: string;
+  sort_order: number;
+  quantity: number;
+  updated_at: string;
 }

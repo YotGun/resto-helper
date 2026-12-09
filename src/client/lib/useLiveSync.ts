@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { CLIENT_ID } from "../api";
 
 export type SyncScope = "schedule" | "timeoff" | "inventory" | "employees" | "settings";
 
 interface SyncMessage {
   type: "sync";
   scope: SyncScope;
+  senderId?: string;
   ts: number;
 }
 
@@ -69,6 +71,8 @@ export function useLiveSync(enabled: boolean, onSync: (scope: SyncScope) => void
         try {
           const msg = JSON.parse(event.data) as SyncMessage;
           if (msg.type === "sync" && msg.scope) {
+            // Skip own echo so rapid local edits never race with our own broadcast
+            if (msg.senderId && msg.senderId === CLIENT_ID) return;
             onSyncRef.current(msg.scope);
           }
         } catch {
