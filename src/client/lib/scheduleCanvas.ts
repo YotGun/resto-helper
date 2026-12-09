@@ -177,8 +177,8 @@ export function renderScheduleToCanvas(
     ctx.font = `700 25px ${FONT_FAMILY}`;
     ctx.fillText(String(weekDates[c].dayNum), cx, dateRowTop + rowH / 2 + 1);
 
-    // Day name (bold italic)
-    ctx.font = `italic 700 25px ${FONT_FAMILY}`;
+    // Day name (bold)
+    ctx.font = `700 25px ${FONT_FAMILY}`;
     ctx.fillText(DAY_NAMES[c], cx, dayRowTop + rowH / 2 + 1);
   }
 
