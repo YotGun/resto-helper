@@ -5,8 +5,8 @@ export const TEMPLATE_WIDTH = 2373;
 export const BASE_TEMPLATE_HEIGHT = 1039;
 export const DEFAULT_RENDER_SCALE = 2; // 4746 x 2078 crisp high-res JPG output
 
-const REGULAR_FONT_FAMILY = '"Century Gothic", "Questrial", "Jost", "Futura", sans-serif';
-const BOLD_FONT_FAMILY = '"Century Gothic", "Jost", "Questrial", "Futura", sans-serif';
+const REGULAR_FONT_FAMILY = '"CenturyGothicWeb", "Century Gothic", sans-serif';
+const BOLD_FONT_FAMILY = '"CenturyGothicWeb", "Century Gothic", sans-serif';
 
 export function formatShiftCellText(shift: Shift): string {
   const name = (shift.employee_name || shift.custom_label || "").trim();
@@ -257,10 +257,8 @@ export async function ensureScheduleFontsLoaded(): Promise<void> {
   if (typeof document === "undefined" || !("fonts" in document)) return;
   try {
     await Promise.allSettled([
-      document.fonts.load(`400 22px "Jost"`),
-      document.fonts.load(`700 26px "Jost"`),
-      document.fonts.load(`italic 700 25px "Jost"`),
-      document.fonts.load(`400 22px "Questrial"`),
+      document.fonts.load(`400 22px "CenturyGothicWeb"`),
+      document.fonts.load(`700 26px "CenturyGothicWeb"`),
     ]);
     await document.fonts.ready;
   } catch {
