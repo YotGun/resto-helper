@@ -170,7 +170,7 @@ export function SettingsPage({
   };
 
   return (
-    <div className="space-y-5 max-w-4xl mx-auto">
+    <div className="space-y-5 max-w-6xl mx-auto">
       {/* Staff Roster */}
       <section className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 sm:p-5 space-y-4">
         <div className="flex items-center gap-2">

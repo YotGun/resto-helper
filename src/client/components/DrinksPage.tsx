@@ -277,7 +277,7 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
   };
 
   return (
-    <div className="space-y-4 max-w-5xl mx-auto">
+    <div className="space-y-4">
       {/* Header & Category Filters */}
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -426,7 +426,7 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
 
       {/* Grouped Drink Sections */}
       {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
           {Array.from({ length: 6 }).map((_, i) => (
             <div
               key={i}
@@ -459,7 +459,7 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
                 <span className="text-xs text-zinc-500">({group.items.length})</span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
                 {group.items.map((drink, idx) => (
                   <div
                     key={drink.id}
@@ -618,30 +618,50 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wide text-zinc-500 mb-1">
+                <label className="block text-xs font-semibold uppercase tracking-wide text-zinc-500 mb-1.5">
                   Category
                 </label>
-                <select
-                  value={modal.category_id ?? ""}
-                  onChange={(e) =>
-                    setModal((m) =>
-                      m
-                        ? {
-                            ...m,
-                            category_id: e.target.value ? Number(e.target.value) : null,
-                          }
-                        : null
-                    )
-                  }
-                  className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                >
-                  <option value="">Uncategorized</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex flex-wrap gap-1.5">
+                  {categories.map((c) => {
+                    const active = modal.category_id === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() =>
+                          setModal((m) => (m ? { ...m, category_id: c.id } : null))
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                          active
+                            ? "text-white border-transparent shadow-sm"
+                            : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-zinc-700"
+                        }`}
+                        style={active ? { backgroundColor: c.color } : undefined}
+                      >
+                        {!active && (
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: c.color }}
+                          />
+                        )}
+                        {c.name}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setModal((m) => (m ? { ...m, category_id: null } : null))
+                    }
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                      modal.category_id === null
+                        ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-transparent shadow-sm"
+                        : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:border-zinc-300 dark:hover:border-zinc-700"
+                    }`}
+                  >
+                    Uncategorized
+                  </button>
+                </div>
               </div>
 
               <div>

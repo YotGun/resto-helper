@@ -377,7 +377,7 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
   // -------------------------------------------------------------------------
   if (activeSessionId === null || !activeSession) {
     return (
-      <div className="space-y-4 max-w-5xl mx-auto">
+      <div className="space-y-4">
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold flex items-center gap-2">
@@ -441,7 +441,7 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
             {sessions.map((session, idx) => {
               const parts = getDateBadgeParts(session.count_date);
               const timeStr = formatSessionTime(session.count_time, session.created_at);
@@ -720,7 +720,7 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
 
       {/* Drinks List inside this Stock Day */}
       {loadingItems ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
           {Array.from({ length: 6 }).map((_, i) => (
             <div
               key={i}
@@ -763,7 +763,7 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
                 <span className="text-xs text-zinc-500">({group.items.length})</span>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
                 {group.items.map((item) => {
                   const isLow =
                     item.low_stock_threshold > 0 && item.quantity < item.low_stock_threshold;

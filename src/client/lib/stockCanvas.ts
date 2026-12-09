@@ -94,7 +94,7 @@ export interface RenderStockOptions {
  */
 export function renderStockToCanvas(
   canvas: HTMLCanvasElement,
-  { session, items, lowOnly = false, scale = 2 }: RenderStockOptions
+  { session, items, lowOnly = false, scale = 1.5 }: RenderStockOptions
 ): { width: number; height: number } {
   const visibleItems = lowOnly
     ? items.filter((i) => i.low_stock_threshold > 0 && i.quantity < i.low_stock_threshold)

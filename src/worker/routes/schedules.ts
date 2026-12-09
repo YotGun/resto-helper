@@ -317,35 +317,14 @@ schedulesRoutes.post("/:weekStart/copy-from", async (c) => {
       time_str: string;
     }>();
 
-  const targetEnd = addDays(targetWeek, 6);
-  const timeOffRes = await c.env.DB.prepare(
-    "SELECT employee_id, date FROM time_off WHERE date >= ? AND date <= ?"
-  )
-    .bind(targetWeek, targetEnd)
-    .all<{ employee_id: number; date: string }>();
-
-  const bookedOffSet = new Set(
-    (timeOffRes.results ?? []).map((r) => `${r.employee_id}:${r.date}`)
-  );
-
   // Clear existing target week first so copy is clean and predictable
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare("DELETE FROM shifts WHERE week_start = ?").bind(targetWeek),
   ];
 
-  const skipped: Array<{ employeeName: string; date: string; timeStr: string }> = [];
   let copied = 0;
 
   for (const s of sourceShifts.results ?? []) {
-    const targetDate = addDays(targetWeek, s.day_index);
-    if (s.employee_id && bookedOffSet.has(`${s.employee_id}:${targetDate}`)) {
-      skipped.push({
-        employeeName: s.employee_name ?? "Employee",
-        date: targetDate,
-        timeStr: s.time_str,
-      });
-      continue;
-    }
     stmts.push(
       c.env.DB.prepare(
         `INSERT INTO shifts (week_start, day_index, section, slot_order, employee_id, custom_label, role_code, time_str)
@@ -365,7 +344,7 @@ schedulesRoutes.post("/:weekStart/copy-from", async (c) => {
   }
 
   await c.env.DB.batch(stmts);
-  return c.json({ ok: true, copied, skipped });
+  return c.json({ ok: true, copied, skipped: [] });
 });
 
 schedulesRoutes.delete("/:weekStart", async (c) => {

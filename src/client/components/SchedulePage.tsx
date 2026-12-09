@@ -268,16 +268,6 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     }
   }, [syncTick, loadSchedule]);
 
-  const timeOffByDate = useMemo(() => {
-    const map = new Map<string, TimeOffEntry[]>();
-    for (const t of timeOff) {
-      const list = map.get(t.date) ?? [];
-      list.push(t);
-      map.set(t.date, list);
-    }
-    return map;
-  }, [timeOff]);
-
   const bookedOffMap = useMemo(() => {
     const map = new Map<string, TimeOffEntry>();
     for (const t of timeOff) {
@@ -749,49 +739,28 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
               <thead>
                 {/* Date Numbers Row */}
                 <tr className="bg-zinc-50/80 dark:bg-zinc-950/60">
-                  {weekDates.map((day) => {
-                    const dayOffList = timeOffByDate.get(day.iso) ?? [];
-                    return (
-                      <th
-                        key={day.iso}
-                        className="px-2 pt-2.5 pb-1 text-center font-bold text-sm border-r last:border-r-0 border-zinc-200/70 dark:border-zinc-800/70"
-                      >
-                        <div className="flex items-center justify-center gap-1.5">
-                          <span>{day.dayNum}</span>
-                          {dayOffList.length > 0 && (
-                            <span
-                              title={`Booked off: ${dayOffList.map((t) => t.employee_name).join(", ")}`}
-                              className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-red-500/15 text-red-600 dark:text-red-400"
-                            >
-                              {dayOffList.length} off
-                            </span>
-                          )}
-                        </div>
-                      </th>
-                    );
-                  })}
+                  {weekDates.map((day) => (
+                    <th
+                      key={day.iso}
+                      className="px-2 pt-2.5 pb-1 text-center font-bold text-sm border-r last:border-r-0 border-zinc-200/70 dark:border-zinc-800/70"
+                    >
+                      <span>{day.dayNum}</span>
+                    </th>
+                  ))}
                 </tr>
 
                 {/* Day Names Row */}
                 <tr className="bg-zinc-200/75 dark:bg-zinc-800/85 border-b border-zinc-300 dark:border-zinc-700">
-                  {weekDates.map((day) => {
-                    const dayOffList = timeOffByDate.get(day.iso) ?? [];
-                    return (
-                      <th
-                        key={day.iso}
-                        className="px-2 py-2 text-center border-r last:border-r-0 border-zinc-300/70 dark:border-zinc-700/70"
-                      >
-                        <div className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                          {day.dayName}
-                        </div>
-                        {dayOffList.length > 0 && (
-                          <div className="text-[10px] font-medium text-red-600 dark:text-red-400 truncate mt-0.5">
-                            Off: {dayOffList.map((t) => t.employee_name).join(", ")}
-                          </div>
-                        )}
-                      </th>
-                    );
-                  })}
+                  {weekDates.map((day) => (
+                    <th
+                      key={day.iso}
+                      className="px-2 py-2 text-center border-r last:border-r-0 border-zinc-300/70 dark:border-zinc-700/70"
+                    >
+                      <div className="text-xs sm:text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                        {day.dayName}
+                      </div>
+                    </th>
+                  ))}
                 </tr>
               </thead>
 
@@ -820,6 +789,10 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                         shift &&
                         shift.employee_id !== null &&
                         bookedOffMap.has(`${shift.employee_id}:${day.iso}`);
+                      const hasOverlap =
+                        shift &&
+                        shift.employee_id !== null &&
+                        colShifts.filter((s) => s.employee_id === shift.employee_id).length >= 2;
                       const isDouble =
                         shift &&
                         shift.employee_id !== null &&
@@ -836,20 +809,30 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                               className={`group w-full h-11 flex items-center transition-colors ${
                                 hasConflict
                                   ? "bg-red-500/15 text-red-600 dark:text-red-300"
-                                  : "hover:bg-amber-500/10 text-zinc-900 dark:text-zinc-100"
+                                  : hasOverlap
+                                    ? "bg-orange-500/15 text-orange-700 dark:text-orange-300"
+                                    : "hover:bg-amber-500/10 text-zinc-900 dark:text-zinc-100"
                               }`}
                             >
                               <button
                                 type="button"
                                 onClick={() => openEditModal(shift)}
                                 className="flex-1 min-w-0 h-full pl-2 pr-1 flex items-center justify-center gap-1 text-center text-[12px] font-medium active:bg-amber-500/20"
-                                title="Tap to edit shift"
+                                title={
+                                  hasConflict
+                                    ? "Booked off on this day — tap to edit"
+                                    : hasOverlap
+                                      ? "Scheduled twice in the morning — tap to edit"
+                                      : "Tap to edit shift"
+                                }
                               >
-                                {hasConflict && (
+                                {hasConflict ? (
                                   <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />
-                                )}
+                                ) : hasOverlap ? (
+                                  <AlertTriangle className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                                ) : null}
                                 <span className="truncate">{formatShiftCellText(shift)}</span>
-                                {isDouble && !hasConflict && (
+                                {isDouble && !hasConflict && !hasOverlap && (
                                   <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-orange-500/20 text-orange-600 dark:text-orange-400">
                                     2x
                                   </span>
@@ -930,6 +913,10 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                         shift &&
                         shift.employee_id !== null &&
                         bookedOffMap.has(`${shift.employee_id}:${day.iso}`);
+                      const hasOverlap =
+                        shift &&
+                        shift.employee_id !== null &&
+                        colShifts.filter((s) => s.employee_id === shift.employee_id).length >= 2;
                       const isDouble =
                         shift &&
                         shift.employee_id !== null &&
@@ -946,20 +933,30 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                               className={`group w-full h-11 flex items-center transition-colors ${
                                 hasConflict
                                   ? "bg-red-500/15 text-red-600 dark:text-red-300"
-                                  : "hover:bg-indigo-500/10 text-zinc-900 dark:text-zinc-100"
+                                  : hasOverlap
+                                    ? "bg-orange-500/15 text-orange-700 dark:text-orange-300"
+                                    : "hover:bg-indigo-500/10 text-zinc-900 dark:text-zinc-100"
                               }`}
                             >
                               <button
                                 type="button"
                                 onClick={() => openEditModal(shift)}
                                 className="flex-1 min-w-0 h-full pl-2 pr-1 flex items-center justify-center gap-1 text-center text-[12px] font-medium active:bg-indigo-500/20"
-                                title="Tap to edit shift"
+                                title={
+                                  hasConflict
+                                    ? "Booked off on this day — tap to edit"
+                                    : hasOverlap
+                                      ? "Scheduled twice in the evening — tap to edit"
+                                      : "Tap to edit shift"
+                                }
                               >
-                                {hasConflict && (
+                                {hasConflict ? (
                                   <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />
-                                )}
+                                ) : hasOverlap ? (
+                                  <AlertTriangle className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                                ) : null}
                                 <span className="truncate">{formatShiftCellText(shift)}</span>
-                                {isDouble && !hasConflict && (
+                                {isDouble && !hasConflict && !hasOverlap && (
                                   <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-orange-500/20 text-orange-600 dark:text-orange-400">
                                     2x
                                   </span>
@@ -1016,37 +1013,12 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                   </tr>
                 ))}
 
-                {/* Daily Duties Banner Row (styled natively to match dark/light UI) */}
-                {settings.sheetConfig.bannerText && (
-                  <tr className="bg-amber-400/20 dark:bg-amber-500/15 border-t border-amber-500/30">
-                    <td
-                      colSpan={7}
-                      className="py-2 px-3 text-center text-xs font-bold text-amber-800 dark:text-amber-300"
-                    >
-                      {settings.sheetConfig.bannerText}
-                    </td>
-                  </tr>
-                )}
               </tbody>
             </table>
               </div>
             </div>
           </div>
         )}
-
-        {/* Footer Legend & Notice Strip */}
-        <div className="px-4 py-3 bg-zinc-50/70 dark:bg-zinc-950/50 border-t border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-zinc-600 dark:text-zinc-400">
-            {settings.roles.map((r) => (
-              <span key={r.code}>
-                <strong className="text-zinc-900 dark:text-zinc-200">{r.code}</strong> - {r.label}
-              </span>
-            ))}
-          </div>
-          <div className="text-red-600 dark:text-red-400 font-medium text-[11px] sm:text-right">
-            {settings.sheetConfig.noticeLine2}
-          </div>
-        </div>
       </div>
 
       {/* Exact 1:1 Template.jpg Export Modal */}

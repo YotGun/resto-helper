@@ -32,13 +32,13 @@ export function StockExportModal({
 
   useEffect(() => {
     if (!canvasRef.current) return;
-    renderStockToCanvas(canvasRef.current, { session, items, lowOnly, scale: 2 });
+    renderStockToCanvas(canvasRef.current, { session, items, lowOnly, scale: 1.5 });
   }, [session, items, lowOnly]);
 
   const getPngBlob = async (): Promise<Blob | null> => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
-    renderStockToCanvas(canvas, { session, items, lowOnly, scale: 2 });
+    renderStockToCanvas(canvas, { session, items, lowOnly, scale: 1.5 });
     return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), "image/png"));
   };
 

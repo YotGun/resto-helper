@@ -231,7 +231,7 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
                 key={emp.id}
                 type="button"
                 onClick={() => {
-                  setSelectedEmpId(emp.id);
+                  setSelectedEmpId((prev) => (prev === emp.id ? "all" : emp.id));
                   setRangeStart(null);
                   setFocusedDate(null);
                 }}

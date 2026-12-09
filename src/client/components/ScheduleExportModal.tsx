@@ -37,14 +37,14 @@ export function ScheduleExportModal({
       shifts,
       roles,
       sheetConfig,
-      scale: 2,
+      scale: 1.25,
     });
   }, [weekStart, shifts, roles, sheetConfig, fontsReady]);
 
   const getBlob = async (type: "image/jpeg" | "image/png" = "image/jpeg"): Promise<Blob | null> => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
-    renderScheduleToCanvas(canvas, { weekStart, shifts, roles, sheetConfig, scale: 2 });
+    renderScheduleToCanvas(canvas, { weekStart, shifts, roles, sheetConfig, scale: 1.25 });
     return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), type, 0.94));
   };
 
