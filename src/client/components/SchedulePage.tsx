@@ -32,7 +32,6 @@ import {
   getMondayOfWeek,
   getWeekDates,
 } from "../lib/dates";
-import { formatShiftCellText } from "../lib/scheduleCanvas";
 import { getCached, setCached } from "../lib/cache";
 import { ScheduleExportModal } from "./ScheduleExportModal";
 
@@ -42,8 +41,71 @@ interface SchedulePageProps {
   syncTick?: number;
 }
 
+function parsePresetTimeMinutes(part: string, section: ShiftSection, isEnd: boolean): number {
+  const cleaned = part.trim().toUpperCase();
+  if (isEnd && cleaned === "C") return 24 * 60 + 999;
+  const match = cleaned.match(/^(\d{1,2})(?::(\d{2}))?$/);
+  if (!match) return Number.MAX_SAFE_INTEGER;
+  const h = Number(match[1]);
+  const m = match[2] ? Number(match[2]) : 0;
+
+  if (section === "morning") {
+    if (!isEnd) {
+      // Morning start: 7-11 AM, 12 PM, 1-6 PM
+      const hour24 = h >= 7 && h <= 12 ? h : h + 12;
+      return hour24 * 60 + m;
+    }
+    // Morning end: 12 PM or 1-11 PM
+    const hour24 = h === 12 ? 12 : h + 12;
+    return hour24 * 60 + m;
+  }
+
+  // Evening section
+  if (!isEnd) {
+    const hour24 = h === 12 ? 12 : h + 12;
+    return hour24 * 60 + m;
+  }
+  // Evening end: 1-11 PM, 12 = midnight (24:00)
+  const hour24 = h === 12 ? 24 : h + 12;
+  return hour24 * 60 + m;
+}
+
+function groupTimePresetsByStart(
+  presets: string[],
+  section: ShiftSection
+): Array<{ startLabel: string; startMins: number; items: string[] }> {
+  const map = new Map<
+    string,
+    { startLabel: string; startMins: number; items: Array<{ preset: string; endMins: number }> }
+  >();
+
+  for (const preset of presets) {
+    const [rawStart = preset, rawEnd = ""] = preset.split("-");
+    const startLabel = rawStart.trim();
+    const startMins = parsePresetTimeMinutes(startLabel, section, false);
+    const endMins = parsePresetTimeMinutes(rawEnd, section, true);
+    let group = map.get(startLabel);
+    if (!group) {
+      group = { startLabel, startMins, items: [] };
+      map.set(startLabel, group);
+    }
+    group.items.push({ preset, endMins });
+  }
+
+  return Array.from(map.values())
+    .sort((a, b) => a.startMins - b.startMins)
+    .map((g) => ({
+      startLabel: g.startLabel,
+      startMins: g.startMins,
+      items: g.items.sort((a, b) => a.endMins - b.endMins).map((x) => x.preset),
+    }));
+}
+
+type ShiftEditField = "name" | "role" | "time";
+
 interface ShiftModalState {
   mode: "create" | "edit";
+  field: ShiftEditField;
   shiftId?: number;
   dayIndex: number;
   section: ShiftSection;
@@ -329,6 +391,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     setModalError("");
     setModal({
       mode: "create",
+      field: "name",
       dayIndex,
       section,
       isCustomPerson: false,
@@ -344,7 +407,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     });
   };
 
-  const openEditModal = (shift: Shift) => {
+  const openEditField = (shift: Shift, field: ShiftEditField) => {
     const presets =
       shift.section === "morning" ? settings.timePresets.morning : settings.timePresets.evening;
     const inPresets = presets.includes(shift.time_str);
@@ -353,6 +416,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     setModalError("");
     setModal({
       mode: "edit",
+      field,
       shiftId: shift.id,
       dayIndex: shift.day_index,
       section: shift.section,
@@ -362,26 +426,25 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
       customLabel: shift.custom_label,
       roleCode: isTrial ? "" : shift.role_code,
       timeStr: shift.time_str,
-      customTimeMode: !inPresets,
+      customTimeMode: field === "time" && !inPresets,
       customStart: startPart || "11:00",
       customEnd: endPart === "C" ? "9:00" : endPart || "4:00",
       isClosing: endPart.toUpperCase() === "C",
     });
   };
 
-  const handleSaveShift = async () => {
-    if (!modal) return;
+  const commitShift = async (state: ShiftModalState) => {
     setModalError("");
 
-    const finalTime = modal.customTimeMode
-      ? `${modal.customStart.trim()}-${modal.isClosing ? "C" : modal.customEnd.trim()}`
-      : modal.timeStr.trim();
+    const finalTime = state.customTimeMode
+      ? `${state.customStart.trim()}-${state.isClosing ? "C" : state.customEnd.trim()}`
+      : state.timeStr.trim();
 
-    if (!modal.isCustomPerson && !modal.isTrial && !modal.employeeId) {
+    if (!state.isCustomPerson && !state.isTrial && !state.employeeId) {
       setModalError("Please select an employee (or switch to Custom).");
       return;
     }
-    if (modal.isCustomPerson && !modal.customLabel.trim()) {
+    if (state.isCustomPerson && !state.customLabel.trim()) {
       setModalError("Enter a custom label.");
       return;
     }
@@ -393,22 +456,22 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     setSaving(true);
     try {
       const payload = {
-        day_index: modal.dayIndex,
-        section: modal.section,
-        employee_id: modal.isCustomPerson || modal.isTrial ? null : modal.employeeId,
-        custom_label: modal.isTrial
+        day_index: state.dayIndex,
+        section: state.section,
+        employee_id: state.isCustomPerson || state.isTrial ? null : state.employeeId,
+        custom_label: state.isTrial
           ? "Trial"
-          : modal.isCustomPerson
-            ? modal.customLabel.trim()
+          : state.isCustomPerson
+            ? state.customLabel.trim()
             : "",
-        role_code: modal.isTrial ? "" : modal.roleCode,
+        role_code: state.isTrial ? "" : state.roleCode,
         time_str: finalTime,
       };
-      if (modal.mode === "create") {
+      if (state.mode === "create") {
         const res = await api.createShift(weekStart, payload);
         setShifts((prev) => [...prev, res.shift]);
-      } else if (modal.shiftId) {
-        const res = await api.updateShift(modal.shiftId, payload);
+      } else if (state.shiftId) {
+        const res = await api.updateShift(state.shiftId, payload);
         setShifts((prev) => prev.map((s) => (s.id === res.shift.id ? res.shift : s)));
       }
       setModal(null);
@@ -417,6 +480,11 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveShift = async () => {
+    if (!modal) return;
+    await commitShift(modal);
   };
 
   const handleDeleteShift = async (id: number) => {
@@ -446,14 +514,6 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
       prev.map((s) => (orderLookup.has(s.id) ? { ...s, slot_order: orderLookup.get(s.id)! } : s))
     );
     await api.reorderShifts(weekStart, dayIndex, section, orderedIds);
-  };
-
-  const handleMoveShiftInModal = async (direction: -1 | 1) => {
-    if (!modal || modal.mode !== "edit" || !modal.shiftId) return;
-    const list = shiftsByDaySection.get(`${modal.dayIndex}:${modal.section}`) ?? [];
-    const index = list.findIndex((s) => s.id === modal.shiftId);
-    if (index === -1) return;
-    await handleMoveShift(modal.dayIndex, modal.section, index, direction);
   };
 
   const handleCopyPreviousWeek = async () => {
@@ -507,6 +567,16 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
       : settings.timePresets.evening
     : [];
 
+  const modalTimeRows = useMemo(() => {
+    if (!modal) return [];
+    return groupTimePresetsByStart(modalSectionPresets, modal.section);
+  }, [modal, modalSectionPresets]);
+
+  const modalTimeMaxCols = useMemo(
+    () => Math.min(4, Math.max(2, ...modalTimeRows.map((r) => r.items.length))),
+    [modalTimeRows]
+  );
+
   const modalAlreadyScheduledIds = useMemo(() => {
     if (!modal) return new Set<number>();
     const list = shiftsByDaySection.get(`${modal.dayIndex}:${modal.section}`) ?? [];
@@ -517,27 +587,167 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     );
   }, [modal, shiftsByDaySection]);
 
-  const modalShiftPosition = useMemo(() => {
-    if (!modal || modal.mode !== "edit" || !modal.shiftId) return null;
-    const list = shiftsByDaySection.get(`${modal.dayIndex}:${modal.section}`) ?? [];
-    const idx = list.findIndex((s) => s.id === modal.shiftId);
-    if (idx === -1) return null;
-    return { index: idx, total: list.length };
-  }, [modal, shiftsByDaySection]);
+  const renderShiftCell = (
+    day: (typeof weekDates)[number],
+    section: ShiftSection,
+    rowIdx: number
+  ) => {
+    const colShifts = shiftsByDaySection.get(`${day.dayIndex}:${section}`) ?? [];
+    const shift = colShifts[rowIdx];
+    const isNextAddSlot = !shift && rowIdx === colShifts.length;
+    const isMorning = section === "morning";
+    const partHover = isMorning
+      ? "hover:bg-amber-500/20 active:bg-amber-500/30"
+      : "hover:bg-indigo-500/20 active:bg-indigo-500/30";
 
-  const modalPreviewText = useMemo(() => {
-    if (!modal) return "";
-    const empName = modal.isTrial
-      ? "Trial"
-      : modal.isCustomPerson
-        ? modal.customLabel.trim() || "Custom"
-        : employees.find((e) => e.id === modal.employeeId)?.name ?? "Name";
-    const time = modal.customTimeMode
-      ? `${modal.customStart.trim()}-${modal.isClosing ? "C" : modal.customEnd.trim()}`
-      : modal.timeStr;
-    const role = modal.isTrial ? "" : modal.roleCode;
-    return role ? `${empName} (${role}) ${time}` : `${empName} ${time}`;
-  }, [modal, employees]);
+    if (!shift) {
+      return (
+        <td
+          key={day.iso}
+          className="p-0 border-r last:border-r-0 border-zinc-200/80 dark:border-zinc-800/80 align-middle"
+        >
+          <button
+            type="button"
+            onClick={() => openCreateModal(day.dayIndex, section)}
+            className={`group w-full h-11 px-2 flex items-center justify-center transition-colors ${
+              isMorning
+                ? "hover:bg-amber-500/10 active:bg-amber-500/20"
+                : "hover:bg-indigo-500/10 active:bg-indigo-500/20"
+            }`}
+            aria-label={`Add ${section} shift for ${day.dayName}`}
+          >
+            <Plus
+              className={`w-3.5 h-3.5 transition-opacity ${
+                isNextAddSlot
+                  ? isMorning
+                    ? "text-zinc-400/70 dark:text-zinc-600 group-hover:text-amber-500"
+                    : "text-zinc-400/70 dark:text-zinc-600 group-hover:text-indigo-400"
+                  : isMorning
+                    ? "opacity-0 group-hover:opacity-100 text-amber-500"
+                    : "opacity-0 group-hover:opacity-100 text-indigo-400"
+              }`}
+            />
+          </button>
+        </td>
+      );
+    }
+
+    const hasConflict =
+      shift.employee_id !== null && bookedOffMap.has(`${shift.employee_id}:${day.iso}`);
+    const hasOverlap =
+      shift.employee_id !== null &&
+      colShifts.filter((s) => s.employee_id === shift.employee_id).length >= 2;
+    const isDouble =
+      shift.employee_id !== null &&
+      (employeeDayShifts.get(`${day.dayIndex}:${shift.employee_id}`)?.length ?? 0) >= 2;
+    const personName = shift.employee_name || shift.custom_label || "Shift";
+    const isTrialShift =
+      !shift.employee_id && shift.custom_label.trim().toLowerCase() === "trial";
+
+    return (
+      <td
+        key={day.iso}
+        className="p-0 border-r last:border-r-0 border-zinc-200/80 dark:border-zinc-800/80 align-middle"
+      >
+        <div
+          className={`group w-full h-11 flex items-center transition-colors ${
+            hasConflict
+              ? "bg-red-500/15 text-red-600 dark:text-red-300"
+              : hasOverlap
+                ? "bg-orange-500/15 text-orange-700 dark:text-orange-300"
+                : "text-zinc-900 dark:text-zinc-100"
+          }`}
+        >
+          {/* 3 independently clickable parts: Name | Role | Time */}
+          <div className="flex-1 min-w-0 h-full px-1 flex items-center justify-center gap-0.5 text-[12px]">
+            {/* Part 1: Name */}
+            <button
+              type="button"
+              onClick={() => openEditField(shift, "name")}
+              className={`min-w-0 inline-flex items-center gap-1 px-1.5 py-1 rounded-md font-semibold transition-colors ${partHover}`}
+              title={
+                hasConflict
+                  ? "Booked off on this day — tap to change employee"
+                  : hasOverlap
+                    ? `Scheduled twice in the ${section} — tap to change employee`
+                    : "Tap to change employee or delete"
+              }
+            >
+              {hasConflict ? (
+                <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+              ) : hasOverlap ? (
+                <AlertTriangle className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+              ) : null}
+              <span className="truncate">{personName}</span>
+              {isDouble && !hasConflict && !hasOverlap && (
+                <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-orange-500/20 text-orange-600 dark:text-orange-400 leading-none">
+                  2x
+                </span>
+              )}
+            </button>
+
+            {/* Part 2: Role (hidden for Trial) */}
+            {!isTrialShift && (
+              <button
+                type="button"
+                onClick={() => openEditField(shift, "role")}
+                className={`shrink-0 px-1 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                  shift.role_code
+                    ? hasConflict || hasOverlap
+                      ? "opacity-85"
+                      : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+                    : "text-zinc-400/50 dark:text-zinc-600 opacity-0 group-hover:opacity-100"
+                } ${partHover}`}
+                title="Tap to change role"
+              >
+                {shift.role_code ? `(${shift.role_code})` : "(+)"}
+              </button>
+            )}
+
+            {/* Part 3: Time */}
+            <button
+              type="button"
+              onClick={() => openEditField(shift, "time")}
+              className={`shrink-0 px-1 py-1 rounded-md text-[11px] font-medium tabular-nums transition-colors ${
+                hasConflict || hasOverlap
+                  ? "opacity-90"
+                  : "text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100"
+              } ${partHover}`}
+              title="Tap to change time"
+            >
+              {shift.time_str}
+            </button>
+          </div>
+
+          {/* Inline Up/Down Reorder Controls */}
+          {colShifts.length > 1 && (
+            <div className="flex flex-col shrink-0 pr-1 text-zinc-400 dark:text-zinc-500">
+              <button
+                type="button"
+                disabled={rowIdx === 0}
+                onClick={() => handleMoveShift(day.dayIndex, section, rowIdx, -1)}
+                className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-20 disabled:pointer-events-none"
+                aria-label="Move shift up"
+                title="Move up"
+              >
+                <ArrowUp className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                disabled={rowIdx === colShifts.length - 1}
+                onClick={() => handleMoveShift(day.dayIndex, section, rowIdx, 1)}
+                className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-20 disabled:pointer-events-none"
+                aria-label="Move shift down"
+                title="Move down"
+              >
+                <ArrowDown className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+        </div>
+      </td>
+    );
+  };
 
   return (
     <div className="space-y-3.5">
@@ -781,111 +991,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                     key={`m-${rowIdx}`}
                     className="border-b border-zinc-200/80 dark:border-zinc-800/80"
                   >
-                    {weekDates.map((day) => {
-                      const colShifts = shiftsByDaySection.get(`${day.dayIndex}:morning`) ?? [];
-                      const shift = colShifts[rowIdx];
-                      const isNextAddSlot = !shift && rowIdx === colShifts.length;
-                      const hasConflict =
-                        shift &&
-                        shift.employee_id !== null &&
-                        bookedOffMap.has(`${shift.employee_id}:${day.iso}`);
-                      const hasOverlap =
-                        shift &&
-                        shift.employee_id !== null &&
-                        colShifts.filter((s) => s.employee_id === shift.employee_id).length >= 2;
-                      const isDouble =
-                        shift &&
-                        shift.employee_id !== null &&
-                        (employeeDayShifts.get(`${day.dayIndex}:${shift.employee_id}`)?.length ??
-                          0) >= 2;
-
-                      return (
-                        <td
-                          key={day.iso}
-                          className="p-0 border-r last:border-r-0 border-zinc-200/80 dark:border-zinc-800/80 align-middle"
-                        >
-                          {shift ? (
-                            <div
-                              className={`group w-full h-11 flex items-center transition-colors ${
-                                hasConflict
-                                  ? "bg-red-500/15 text-red-600 dark:text-red-300"
-                                  : hasOverlap
-                                    ? "bg-orange-500/15 text-orange-700 dark:text-orange-300"
-                                    : "hover:bg-amber-500/10 text-zinc-900 dark:text-zinc-100"
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(shift)}
-                                className="flex-1 min-w-0 h-full pl-2 pr-1 flex items-center justify-center gap-1 text-center text-[12px] font-medium active:bg-amber-500/20"
-                                title={
-                                  hasConflict
-                                    ? "Booked off on this day — tap to edit"
-                                    : hasOverlap
-                                      ? "Scheduled twice in the morning — tap to edit"
-                                      : "Tap to edit shift"
-                                }
-                              >
-                                {hasConflict ? (
-                                  <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />
-                                ) : hasOverlap ? (
-                                  <AlertTriangle className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                                ) : null}
-                                <span className="truncate">{formatShiftCellText(shift)}</span>
-                                {isDouble && !hasConflict && !hasOverlap && (
-                                  <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-orange-500/20 text-orange-600 dark:text-orange-400">
-                                    2x
-                                  </span>
-                                )}
-                              </button>
-                              {colShifts.length > 1 && (
-                                <div className="flex flex-col shrink-0 pr-1 text-zinc-400 dark:text-zinc-500">
-                                  <button
-                                    type="button"
-                                    disabled={rowIdx === 0}
-                                    onClick={() =>
-                                      handleMoveShift(day.dayIndex, "morning", rowIdx, -1)
-                                    }
-                                    className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-20 disabled:pointer-events-none"
-                                    aria-label="Move shift up"
-                                    title="Move up"
-                                  >
-                                    <ArrowUp className="w-3 h-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={rowIdx === colShifts.length - 1}
-                                    onClick={() =>
-                                      handleMoveShift(day.dayIndex, "morning", rowIdx, 1)
-                                    }
-                                    className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-20 disabled:pointer-events-none"
-                                    aria-label="Move shift down"
-                                    title="Move down"
-                                  >
-                                    <ArrowDown className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => openCreateModal(day.dayIndex, "morning")}
-                              className="group w-full h-11 px-2 flex items-center justify-center transition-colors hover:bg-amber-500/10 active:bg-amber-500/20"
-                              aria-label={`Add morning shift for ${day.dayName}`}
-                            >
-                              <Plus
-                                className={`w-3.5 h-3.5 transition-opacity ${
-                                  isNextAddSlot
-                                    ? "text-zinc-400/70 dark:text-zinc-600 group-hover:text-amber-500"
-                                    : "opacity-0 group-hover:opacity-100 text-amber-500"
-                                }`}
-                              />
-                            </button>
-                          )}
-                        </td>
-                      );
-                    })}
+                    {weekDates.map((day) => renderShiftCell(day, "morning", rowIdx))}
                   </tr>
                 ))}
 
@@ -905,111 +1011,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                     key={`e-${rowIdx}`}
                     className="border-b border-zinc-200/80 dark:border-zinc-800/80"
                   >
-                    {weekDates.map((day) => {
-                      const colShifts = shiftsByDaySection.get(`${day.dayIndex}:evening`) ?? [];
-                      const shift = colShifts[rowIdx];
-                      const isNextAddSlot = !shift && rowIdx === colShifts.length;
-                      const hasConflict =
-                        shift &&
-                        shift.employee_id !== null &&
-                        bookedOffMap.has(`${shift.employee_id}:${day.iso}`);
-                      const hasOverlap =
-                        shift &&
-                        shift.employee_id !== null &&
-                        colShifts.filter((s) => s.employee_id === shift.employee_id).length >= 2;
-                      const isDouble =
-                        shift &&
-                        shift.employee_id !== null &&
-                        (employeeDayShifts.get(`${day.dayIndex}:${shift.employee_id}`)?.length ??
-                          0) >= 2;
-
-                      return (
-                        <td
-                          key={day.iso}
-                          className="p-0 border-r last:border-r-0 border-zinc-200/80 dark:border-zinc-800/80 align-middle"
-                        >
-                          {shift ? (
-                            <div
-                              className={`group w-full h-11 flex items-center transition-colors ${
-                                hasConflict
-                                  ? "bg-red-500/15 text-red-600 dark:text-red-300"
-                                  : hasOverlap
-                                    ? "bg-orange-500/15 text-orange-700 dark:text-orange-300"
-                                    : "hover:bg-indigo-500/10 text-zinc-900 dark:text-zinc-100"
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(shift)}
-                                className="flex-1 min-w-0 h-full pl-2 pr-1 flex items-center justify-center gap-1 text-center text-[12px] font-medium active:bg-indigo-500/20"
-                                title={
-                                  hasConflict
-                                    ? "Booked off on this day — tap to edit"
-                                    : hasOverlap
-                                      ? "Scheduled twice in the evening — tap to edit"
-                                      : "Tap to edit shift"
-                                }
-                              >
-                                {hasConflict ? (
-                                  <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />
-                                ) : hasOverlap ? (
-                                  <AlertTriangle className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                                ) : null}
-                                <span className="truncate">{formatShiftCellText(shift)}</span>
-                                {isDouble && !hasConflict && !hasOverlap && (
-                                  <span className="shrink-0 text-[9px] font-bold uppercase px-1 py-0.5 rounded bg-orange-500/20 text-orange-600 dark:text-orange-400">
-                                    2x
-                                  </span>
-                                )}
-                              </button>
-                              {colShifts.length > 1 && (
-                                <div className="flex flex-col shrink-0 pr-1 text-zinc-400 dark:text-zinc-500">
-                                  <button
-                                    type="button"
-                                    disabled={rowIdx === 0}
-                                    onClick={() =>
-                                      handleMoveShift(day.dayIndex, "evening", rowIdx, -1)
-                                    }
-                                    className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-20 disabled:pointer-events-none"
-                                    aria-label="Move shift up"
-                                    title="Move up"
-                                  >
-                                    <ArrowUp className="w-3 h-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={rowIdx === colShifts.length - 1}
-                                    onClick={() =>
-                                      handleMoveShift(day.dayIndex, "evening", rowIdx, 1)
-                                    }
-                                    className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-20 disabled:pointer-events-none"
-                                    aria-label="Move shift down"
-                                    title="Move down"
-                                  >
-                                    <ArrowDown className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => openCreateModal(day.dayIndex, "evening")}
-                              className="group w-full h-11 px-2 flex items-center justify-center transition-colors hover:bg-indigo-500/10 active:bg-indigo-500/20"
-                              aria-label={`Add evening shift for ${day.dayName}`}
-                            >
-                              <Plus
-                                className={`w-3.5 h-3.5 transition-opacity ${
-                                  isNextAddSlot
-                                    ? "text-zinc-400/70 dark:text-zinc-600 group-hover:text-indigo-400"
-                                    : "opacity-0 group-hover:opacity-100 text-indigo-400"
-                                }`}
-                              />
-                            </button>
-                          )}
-                        </td>
-                      );
-                    })}
+                    {weekDates.map((day) => renderShiftCell(day, "evening", rowIdx))}
                   </tr>
                 ))}
 
@@ -1032,163 +1034,91 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
         />
       )}
 
-      {/* Add / Edit Shift Modal */}
+      {/* Focused Name / Role / Time Picker Sheet */}
       {modal && (
         <div
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setModal(null)}
         >
           <div
-            className="w-full sm:max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-5 space-y-5 shadow-2xl"
+            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-5 space-y-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-lg font-bold">
-                  {modal.mode === "create" ? "Add Shift" : "Edit Shift"}
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-base sm:text-lg font-bold leading-tight">
+                  {modal.mode === "create"
+                    ? "Add Shift"
+                    : modal.field === "name"
+                      ? "Change Employee"
+                      : modal.field === "role"
+                        ? "Change Role"
+                        : "Change Shift Time"}
                 </h3>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                   {weekDates[modal.dayIndex]?.dayName},{" "}
                   {weekDates[modal.dayIndex]?.monthShort} {weekDates[modal.dayIndex]?.dayNum} •{" "}
                   {modal.section === "morning" ? "Morning" : "Evening"}
                 </p>
               </div>
 
-              <div className="flex items-center gap-1">
-                {modalShiftPosition && modalShiftPosition.total > 1 && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={modalShiftPosition.index === 0}
-                      onClick={() => handleMoveShiftInModal(-1)}
-                      className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-35"
-                      title="Move shift up"
-                    >
-                      <ArrowUp className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={modalShiftPosition.index === modalShiftPosition.total - 1}
-                      onClick={() => handleMoveShiftInModal(1)}
-                      className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-35"
-                      title="Move shift down"
-                    >
-                      <ArrowDown className="w-4 h-4" />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setModal(null)}
-                  className="p-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setModal(null)}
+                className="p-1.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            {/* Live formatted text preview */}
-            <div className="px-3.5 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-center">
-              <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-0.5">
-                Will appear on schedule as
-              </div>
-              <div className="text-base font-semibold">{modalPreviewText}</div>
-            </div>
-
-            {/* Step 1: Employee or Custom Label */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                  1. Employee
-                </label>
+            {/* When creating a new shift: compact pills to tweak default Role / Time before 1-tapping a name */}
+            {modal.mode === "create" && (
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() =>
-                    setModal((m) =>
-                      m
-                        ? {
-                            ...m,
-                            isCustomPerson: !m.isCustomPerson,
-                            isTrial: false,
-                            roleCode: !m.isCustomPerson ? "" : settings.roles[0]?.code ?? "S",
-                          }
-                        : null
-                    )
-                  }
-                  className="text-xs font-medium text-amber-600 dark:text-amber-400 hover:underline"
+                  onClick={() => setModal((m) => (m ? { ...m, field: "name" } : null))}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                    modal.field === "name"
+                      ? "bg-amber-500 border-amber-500 text-zinc-950"
+                      : "bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300"
+                  }`}
                 >
-                  {modal.isCustomPerson ? "Pick from staff list" : "Custom"}
+                  Employee
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModal((m) => (m ? { ...m, field: "role" } : null))}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                    modal.field === "role"
+                      ? "bg-amber-500 border-amber-500 text-zinc-950"
+                      : "bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300"
+                  }`}
+                >
+                  Role: {modal.roleCode || "None"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModal((m) => (m ? { ...m, field: "time" } : null))}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                    modal.field === "time"
+                      ? "bg-amber-500 border-amber-500 text-zinc-950"
+                      : "bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300"
+                  }`}
+                >
+                  Time:{" "}
+                  {modal.customTimeMode
+                    ? `${modal.customStart.trim()}-${modal.isClosing ? "C" : modal.customEnd.trim()}`
+                    : modal.timeStr}
                 </button>
               </div>
+            )}
 
-              {modal.isCustomPerson ? (
-                <input
-                  type="text"
-                  value={modal.customLabel}
-                  onChange={(e) =>
-                    setModal((m) => (m ? { ...m, customLabel: e.target.value } : null))
-                  }
-                  placeholder="Enter custom label"
-                  autoFocus
-                  className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                />
-              ) : (
-                <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
-                  {employees.map((emp) => {
-                    const bookedOff = bookedOffMap.get(`${emp.id}:${modalDateIso}`);
-                    const selected = !modal.isTrial && modal.employeeId === emp.id;
-                    const alreadyOn = modalAlreadyScheduledIds.has(emp.id);
-                    return (
-                      <button
-                        key={emp.id}
-                        type="button"
-                        disabled={Boolean(bookedOff)}
-                        onClick={() =>
-                          setModal((m) =>
-                            m
-                              ? {
-                                  ...m,
-                                  isTrial: false,
-                                  employeeId: emp.id,
-                                  roleCode: m.roleCode || settings.roles[0]?.code || "S",
-                                }
-                              : null
-                          )
-                        }
-                        title={
-                          bookedOff
-                            ? `Booked off${bookedOff.note ? `: ${bookedOff.note}` : ""}`
-                            : alreadyOn
-                              ? "Already scheduled in this section"
-                              : emp.name
-                        }
-                        className={`px-2.5 py-2 rounded-xl text-xs font-medium text-left transition-all border ${
-                          bookedOff
-                            ? "bg-red-500/5 border-red-500/20 text-zinc-400 dark:text-zinc-600 cursor-not-allowed line-through"
-                            : selected
-                              ? "bg-amber-500 border-amber-500 text-zinc-950 font-semibold shadow-sm"
-                              : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 hover:border-amber-500/60"
-                        }`}
-                      >
-                        <div className="truncate">{emp.name}</div>
-                        {bookedOff && (
-                          <div className="text-[10px] text-red-500 no-underline">Booked off</div>
-                        )}
-                        {!bookedOff && alreadyOn && (
-                          <div
-                            className={`text-[10px] ${
-                              selected ? "text-zinc-900" : "text-amber-500"
-                            }`}
-                          >
-                            On shift
-                          </div>
-                        )}
-                      </button>
-                    );
-                  })}
-
-                  {/* Trial option at the end of the employees list */}
+            {/* FIELD 1: EMPLOYEE / NAME */}
+            {modal.field === "name" && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-end">
                   <button
                     type="button"
                     onClick={() =>
@@ -1196,53 +1126,149 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                         m
                           ? {
                               ...m,
-                              isTrial: true,
-                              employeeId: null,
-                              roleCode: "",
+                              isCustomPerson: !m.isCustomPerson,
+                              isTrial: false,
+                              roleCode: !m.isCustomPerson
+                                ? ""
+                                : m.roleCode || settings.roles[0]?.code || "S",
                             }
                           : null
                       )
                     }
-                    className={`px-2.5 py-2 rounded-xl text-xs font-medium text-left transition-all border ${
-                      modal.isTrial
-                        ? "bg-amber-500 border-amber-500 text-zinc-950 font-semibold shadow-sm"
-                        : "bg-zinc-50 dark:bg-zinc-950 border-dashed border-zinc-300 dark:border-zinc-700 hover:border-amber-500/60"
-                    }`}
+                    className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline"
                   >
-                    <div className="truncate">Trial</div>
+                    {modal.isCustomPerson ? "Pick from staff list" : "Custom"}
                   </button>
                 </div>
-              )}
-            </div>
 
-            {/* Step 2: Role (disabled when Trial is selected) */}
-            <div className={`space-y-2 ${modal.isTrial ? "opacity-45" : ""}`}>
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                  2. Role
-                </label>
-                {modal.isTrial && (
-                  <span className="text-[11px] text-zinc-500">Not used for Trial</span>
+                {modal.isCustomPerson ? (
+                  <div className="space-y-3">
+                    <input
+                      type="text"
+                      value={modal.customLabel}
+                      onChange={(e) =>
+                        setModal((m) => (m ? { ...m, customLabel: e.target.value } : null))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleSaveShift();
+                        }
+                      }}
+                      placeholder="Enter custom label"
+                      autoFocus
+                      className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                    {employees.map((emp) => {
+                      const bookedOff = bookedOffMap.get(`${emp.id}:${modalDateIso}`);
+                      const selected =
+                        modal.mode === "edit" && !modal.isTrial && modal.employeeId === emp.id;
+                      const alreadyOn = modalAlreadyScheduledIds.has(emp.id);
+                      return (
+                        <button
+                          key={emp.id}
+                          type="button"
+                          disabled={Boolean(bookedOff) || saving}
+                          onClick={() => {
+                            const next: ShiftModalState = {
+                              ...modal,
+                              isCustomPerson: false,
+                              isTrial: false,
+                              employeeId: emp.id,
+                              roleCode: modal.roleCode || settings.roles[0]?.code || "S",
+                            };
+                            commitShift(next);
+                          }}
+                          title={
+                            bookedOff
+                              ? `Booked off${bookedOff.note ? `: ${bookedOff.note}` : ""}`
+                              : alreadyOn
+                                ? "Already scheduled in this section"
+                                : emp.name
+                          }
+                          className={`h-12 px-2.5 rounded-xl text-xs font-medium text-left flex flex-col justify-center transition-all border ${
+                            bookedOff
+                              ? "bg-red-500/5 border-red-500/20 text-zinc-400 dark:text-zinc-600 cursor-not-allowed line-through"
+                              : selected
+                                ? "bg-amber-500 border-amber-500 text-zinc-950 font-semibold shadow-sm"
+                                : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 hover:border-amber-500/60"
+                          }`}
+                        >
+                          <div className="truncate leading-tight">{emp.name}</div>
+                          {bookedOff && (
+                            <div className="text-[10px] text-red-500 no-underline leading-tight mt-0.5">
+                              Booked off
+                            </div>
+                          )}
+                          {!bookedOff && alreadyOn && (
+                            <div
+                              className={`text-[10px] leading-tight mt-0.5 ${
+                                selected ? "text-zinc-900" : "text-amber-500"
+                              }`}
+                            >
+                              On shift
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+
+                    {/* Trial option at the end of the employees list */}
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        const next: ShiftModalState = {
+                          ...modal,
+                          isCustomPerson: false,
+                          isTrial: true,
+                          employeeId: null,
+                          roleCode: "",
+                        };
+                        commitShift(next);
+                      }}
+                      className={`h-12 px-2.5 rounded-xl text-xs font-medium text-left flex flex-col justify-center transition-all border ${
+                        modal.mode === "edit" && modal.isTrial
+                          ? "bg-amber-500 border-amber-500 text-zinc-950 font-semibold shadow-sm"
+                          : "bg-zinc-50 dark:bg-zinc-950 border-dashed border-zinc-300 dark:border-zinc-700 hover:border-amber-500/60"
+                      }`}
+                    >
+                      <div className="truncate leading-tight">Trial</div>
+                    </button>
+                  </div>
                 )}
               </div>
-              <div className="flex flex-wrap gap-1.5">
+            )}
+
+            {/* FIELD 2: ROLE */}
+            {modal.field === "role" && (
+              <div className="grid grid-cols-2 gap-2">
                 {settings.roles.map((r) => {
                   const selected = !modal.isTrial && modal.roleCode === r.code;
                   return (
                     <button
                       key={r.code}
                       type="button"
-                      disabled={modal.isTrial}
-                      onClick={() => setModal((m) => (m ? { ...m, roleCode: r.code } : null))}
-                      className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-colors disabled:cursor-not-allowed ${
+                      disabled={saving}
+                      onClick={() => {
+                        if (modal.mode === "create") {
+                          setModal((m) => (m ? { ...m, roleCode: r.code, field: "name" } : null));
+                        } else {
+                          commitShift({ ...modal, roleCode: r.code });
+                        }
+                      }}
+                      className={`h-11 px-3 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors ${
                         selected
-                          ? "bg-amber-500 border-amber-500 text-zinc-950"
+                          ? "bg-amber-500 border-amber-500 text-zinc-950 shadow-sm"
                           : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 hover:border-amber-500/60"
                       }`}
                     >
-                      {r.code}
+                      <span>{r.code}</span>
                       <span
-                        className={`ml-1 font-normal ${
+                        className={`font-normal truncate ${
                           selected ? "text-zinc-900" : "text-zinc-500"
                         }`}
                       >
@@ -1253,99 +1279,135 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                 })}
                 <button
                   type="button"
-                  disabled={modal.isTrial}
-                  onClick={() => setModal((m) => (m ? { ...m, roleCode: "" } : null))}
-                  className={`px-3 py-2 rounded-xl text-xs font-medium border transition-colors disabled:cursor-not-allowed ${
+                  disabled={saving}
+                  onClick={() => {
+                    if (modal.mode === "create") {
+                      setModal((m) => (m ? { ...m, roleCode: "", field: "name" } : null));
+                    } else {
+                      commitShift({ ...modal, roleCode: "" });
+                    }
+                  }}
+                  className={`h-11 px-3 rounded-xl text-xs font-medium border flex items-center justify-center transition-colors ${
                     !modal.isTrial && modal.roleCode === ""
                       ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-transparent"
-                      : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-500"
+                      : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:border-amber-500/60"
                   }`}
                 >
                   None
                 </button>
               </div>
-            </div>
+            )}
 
-            {/* Step 3: Time presets + Custom time */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                  3. Shift Time
-                </label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setModal((m) => (m ? { ...m, customTimeMode: !m.customTimeMode } : null))
-                  }
-                  className="text-xs font-medium text-amber-600 dark:text-amber-400 hover:underline"
-                >
-                  {modal.customTimeMode ? "Choose from presets" : "Custom time"}
-                </button>
-              </div>
-
-              {!modal.customTimeMode ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {modalSectionPresets.map((preset) => {
-                    const selected = modal.timeStr === preset;
-                    return (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setModal((m) => (m ? { ...m, timeStr: preset } : null))}
-                        className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-colors ${
-                          selected
-                            ? "bg-amber-500 border-amber-500 text-zinc-950"
-                            : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 hover:border-amber-500/60"
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={modal.customStart}
-                    onChange={(e) =>
-                      setModal((m) => (m ? { ...m, customStart: e.target.value } : null))
-                    }
-                    placeholder="Start (e.g. 11:30)"
-                    className="w-full px-3 py-2.5 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  />
-                  <span className="text-zinc-400 font-bold">-</span>
-                  {modal.isClosing ? (
-                    <div className="w-full px-3 py-2.5 rounded-xl text-sm bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 font-semibold text-center">
-                      C (Closing)
-                    </div>
-                  ) : (
-                    <input
-                      type="text"
-                      value={modal.customEnd}
-                      onChange={(e) =>
-                        setModal((m) => (m ? { ...m, customEnd: e.target.value } : null))
-                      }
-                      placeholder="End (e.g. 8:30)"
-                      className="w-full px-3 py-2.5 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                    />
-                  )}
+            {/* FIELD 3: SHIFT TIME */}
+            {modal.field === "time" && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-end">
                   <button
                     type="button"
                     onClick={() =>
-                      setModal((m) => (m ? { ...m, isClosing: !m.isClosing } : null))
+                      setModal((m) => (m ? { ...m, customTimeMode: !m.customTimeMode } : null))
                     }
-                    className={`px-3 py-2.5 rounded-xl text-xs font-bold shrink-0 border transition-colors ${
-                      modal.isClosing
-                        ? "bg-amber-500 border-amber-500 text-zinc-950"
-                        : "bg-zinc-100 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700"
-                    }`}
+                    className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline"
                   >
-                    C
+                    {modal.customTimeMode ? "Choose from presets" : "Custom time"}
                   </button>
                 </div>
-              )}
-            </div>
+
+                {!modal.customTimeMode ? (
+                  <div className="space-y-2">
+                    {modalTimeRows.map((row) => (
+                      <div
+                        key={row.startLabel}
+                        className="grid gap-1.5"
+                        style={{
+                          gridTemplateColumns: `repeat(${modalTimeMaxCols}, minmax(0, 1fr))`,
+                        }}
+                      >
+                        {row.items.map((preset) => {
+                          const selected = modal.timeStr === preset;
+                          return (
+                            <button
+                              key={preset}
+                              type="button"
+                              disabled={saving}
+                              onClick={() => {
+                                if (modal.mode === "create") {
+                                  setModal((m) =>
+                                    m
+                                      ? {
+                                          ...m,
+                                          timeStr: preset,
+                                          customTimeMode: false,
+                                          field: "name",
+                                        }
+                                      : null
+                                  );
+                                } else {
+                                  commitShift({
+                                    ...modal,
+                                    timeStr: preset,
+                                    customTimeMode: false,
+                                  });
+                                }
+                              }}
+                              className={`h-10 px-1.5 rounded-xl text-xs font-semibold tabular-nums whitespace-nowrap flex items-center justify-center border transition-colors ${
+                                selected
+                                  ? "bg-amber-500 border-amber-500 text-zinc-950 shadow-sm"
+                                  : "bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 hover:border-amber-500/60"
+                              }`}
+                            >
+                              {preset}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={modal.customStart}
+                      onChange={(e) =>
+                        setModal((m) => (m ? { ...m, customStart: e.target.value } : null))
+                      }
+                      placeholder="Start (e.g. 11:30)"
+                      autoFocus
+                      className="w-full px-3 py-2.5 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    <span className="text-zinc-400 font-bold">-</span>
+                    {modal.isClosing ? (
+                      <div className="w-full px-3 py-2.5 rounded-xl text-sm bg-zinc-100 dark:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 font-semibold text-center">
+                        C (Closing)
+                      </div>
+                    ) : (
+                      <input
+                        type="text"
+                        value={modal.customEnd}
+                        onChange={(e) =>
+                          setModal((m) => (m ? { ...m, customEnd: e.target.value } : null))
+                        }
+                        placeholder="End (e.g. 8:30)"
+                        className="w-full px-3 py-2.5 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setModal((m) => (m ? { ...m, isClosing: !m.isClosing } : null))
+                      }
+                      className={`px-3 py-2.5 rounded-xl text-xs font-bold shrink-0 border transition-colors ${
+                        modal.isClosing
+                          ? "bg-amber-500 border-amber-500 text-zinc-950"
+                          : "bg-zinc-100 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700"
+                      }`}
+                    >
+                      C
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {modalError && (
               <div className="px-3 py-2 rounded-xl bg-red-500/15 text-red-600 dark:text-red-400 text-xs font-medium">
@@ -1353,40 +1415,50 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
               </div>
             )}
 
-            {/* Footer buttons */}
-            <div className="flex items-center justify-between gap-2 pt-1">
-              {modal.mode === "edit" && modal.shiftId ? (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteShift(modal.shiftId!)}
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-red-600 dark:text-red-400 bg-red-500/10 hover:bg-red-500/20"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  Delete
-                </button>
-              ) : (
-                <div />
-              )}
+            {/* Footer: Delete (when editing Name) + Save (only when Custom input is active) */}
+            {(modal.mode === "edit" && modal.field === "name" && modal.shiftId) ||
+            (modal.field === "name" && modal.isCustomPerson) ||
+            (modal.field === "time" && modal.customTimeMode) ? (
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-100 dark:border-zinc-800">
+                {modal.mode === "edit" && modal.field === "name" && modal.shiftId ? (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteShift(modal.shiftId!)}
+                    disabled={saving}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-red-600 dark:text-red-400 bg-red-500/10 hover:bg-red-500/20"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove Shift
+                  </button>
+                ) : (
+                  <div />
+                )}
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModal(null)}
-                  className="px-4 py-2.5 rounded-xl text-sm font-medium bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveShift}
-                  disabled={saving}
-                  className="px-5 py-2.5 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-sm disabled:opacity-50"
-                >
-                  {saving ? "Saving..." : modal.mode === "create" ? "Add Shift" : "Save"}
-                </button>
+                {((modal.field === "name" && modal.isCustomPerson) ||
+                  (modal.field === "time" && modal.customTimeMode)) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (modal.mode === "create" && modal.field === "time") {
+                        setModal((m) => (m ? { ...m, field: "name" } : null));
+                      } else {
+                        handleSaveShift();
+                      }
+                    }}
+                    disabled={saving}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-sm disabled:opacity-50"
+                  >
+                    {saving
+                      ? "Saving..."
+                      : modal.mode === "create" && modal.field === "time"
+                        ? "Apply Time"
+                        : modal.mode === "create"
+                          ? "Add Shift"
+                          : "Save"}
+                  </button>
+                )}
               </div>
-            </div>
+            ) : null}
           </div>
         </div>
       )}
