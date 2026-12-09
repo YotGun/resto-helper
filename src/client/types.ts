@@ -56,9 +56,21 @@ export interface AppSettings {
   timePresets: TimePresets;
 }
 
-export interface DrinkCatalogItem {
+export interface DrinkCategory {
   id: number;
   name: string;
+  color: string;
+  sort_order: number;
+}
+
+export interface DrinkCatalogItem {
+  id: number;
+  category_id: number | null;
+  category_name: string;
+  category_color: string;
+  category_sort_order: number;
+  name: string;
+  sku: string;
   low_stock_threshold: number;
   image_data: string;
   sort_order: number;
@@ -73,7 +85,12 @@ export interface StockSession {
 
 export interface StockCountItem {
   drink_id: number;
+  category_id: number | null;
+  category_name: string;
+  category_color: string;
+  category_sort_order: number;
   name: string;
+  sku: string;
   low_stock_threshold: number;
   image_data: string;
   sort_order: number;

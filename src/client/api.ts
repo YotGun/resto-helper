@@ -2,6 +2,7 @@ import type {
   AppSettings,
   AuthStatus,
   DrinkCatalogItem,
+  DrinkCategory,
   Employee,
   Shift,
   ShiftSection,
@@ -169,10 +170,25 @@ export const api = {
   clearWeek: (weekStart: string) =>
     request<{ ok: boolean }>(`/api/schedules/${weekStart}`, { method: "DELETE" }),
 
-  // Drink Catalog
-  getDrinks: () => request<{ drinks: DrinkCatalogItem[] }>("/api/inventory/drinks"),
+  // Drink Categories & Catalog
+  getDrinks: () =>
+    request<{ categories: DrinkCategory[]; drinks: DrinkCatalogItem[] }>("/api/inventory/drinks"),
+  createDrinkCategory: (name: string, color?: string) =>
+    request<{ category: DrinkCategory }>("/api/inventory/categories", {
+      method: "POST",
+      body: JSON.stringify({ name, color }),
+    }),
+  updateDrinkCategory: (id: number, patch: { name?: string; color?: string }) =>
+    request<{ category: DrinkCategory }>(`/api/inventory/categories/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteDrinkCategory: (id: number) =>
+    request<{ ok: boolean }>(`/api/inventory/categories/${id}`, { method: "DELETE" }),
   createDrink: (payload: {
+    category_id: number | null;
     name: string;
+    sku: string;
     low_stock_threshold: number;
     image_data?: string;
   }) =>
@@ -183,7 +199,9 @@ export const api = {
   updateDrink: (
     id: number,
     payload: Partial<{
+      category_id: number | null;
       name: string;
+      sku: string;
       low_stock_threshold: number;
       image_data: string;
     }>
@@ -210,7 +228,9 @@ export const api = {
   deleteStockSession: (id: number) =>
     request<{ ok: boolean }>(`/api/inventory/sessions/${id}`, { method: "DELETE" }),
   getStockSessionDetail: (id: number) =>
-    request<{ session: StockSession; items: StockCountItem[] }>(`/api/inventory/sessions/${id}`),
+    request<{ session: StockSession; categories: DrinkCategory[]; items: StockCountItem[] }>(
+      `/api/inventory/sessions/${id}`
+    ),
   saveStockCounts: (sessionId: number, counts: Array<{ drink_id: number; quantity: number }>) =>
     request<{ ok: boolean; saved: number }>(`/api/inventory/sessions/${sessionId}/counts`, {
       method: "PUT",

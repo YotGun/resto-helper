@@ -3,6 +3,7 @@ import { Hono } from "hono";
 const inventoryRoutes = new Hono<{ Bindings: Env }>();
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const MAX_IMAGE_LEN = 260_000; // ~190KB compressed thumbnail data URL
 
 function sanitizeImageData(raw: unknown): string | null {
@@ -16,20 +17,11 @@ function sanitizeImageData(raw: unknown): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// Drink Catalog (master list — name, low_stock_threshold, optional image)
+// Drink Categories
 // ---------------------------------------------------------------------------
 
-inventoryRoutes.get("/drinks", async (c) => {
-  const res = await c.env.DB.prepare(
-    `SELECT id, name, low_stock_threshold, image_data, sort_order
-     FROM drink_catalog
-     ORDER BY sort_order ASC, name COLLATE NOCASE ASC`
-  ).all();
-  return c.json({ drinks: res.results ?? [] });
-});
-
-inventoryRoutes.post("/drinks", async (c) => {
-  let body: { name?: string; low_stock_threshold?: number; image_data?: string };
+inventoryRoutes.post("/categories", async (c) => {
+  let body: { name?: string; color?: string };
   try {
     body = await c.req.json();
   } catch {
@@ -37,10 +29,122 @@ inventoryRoutes.post("/drinks", async (c) => {
   }
 
   const name = body.name?.trim();
-  if (!name || name.length > 60) {
-    return c.json({ error: "Drink name must be 1-60 characters." }, 400);
+  if (!name || name.length > 40) {
+    return c.json({ error: "Category name must be 1-40 characters." }, 400);
+  }
+  const color = body.color && HEX_COLOR_RE.test(body.color) ? body.color : "#f59e0b";
+
+  const maxOrder = await c.env.DB.prepare(
+    "SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM drink_categories"
+  ).first<{ max_order: number }>();
+
+  try {
+    const category = await c.env.DB.prepare(
+      `INSERT INTO drink_categories (name, color, sort_order)
+       VALUES (?, ?, ?)
+       RETURNING id, name, color, sort_order`
+    )
+      .bind(name, color, (maxOrder?.max_order ?? -1) + 1)
+      .first();
+    return c.json({ category }, 201);
+  } catch {
+    return c.json({ error: "Category already exists." }, 409);
+  }
+});
+
+inventoryRoutes.patch("/categories/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "Invalid ID" }, 400);
+
+  let body: { name?: string; color?: string };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid body" }, 400);
   }
 
+  const existing = await c.env.DB.prepare(
+    "SELECT id, name, color FROM drink_categories WHERE id = ?"
+  )
+    .bind(id)
+    .first<{ id: number; name: string; color: string }>();
+
+  if (!existing) return c.json({ error: "Category not found." }, 404);
+
+  const name = body.name !== undefined ? body.name.trim().slice(0, 40) : existing.name;
+  const color =
+    body.color && HEX_COLOR_RE.test(body.color) ? body.color : existing.color;
+  if (!name) return c.json({ error: "Category name is required." }, 400);
+
+  try {
+    const category = await c.env.DB.prepare(
+      "UPDATE drink_categories SET name = ?, color = ? WHERE id = ? RETURNING id, name, color, sort_order"
+    )
+      .bind(name, color, id)
+      .first();
+    return c.json({ category });
+  } catch {
+    return c.json({ error: "Another category already has that name." }, 409);
+  }
+});
+
+inventoryRoutes.delete("/categories/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "Invalid ID" }, 400);
+  await c.env.DB.prepare("DELETE FROM drink_categories WHERE id = ?").bind(id).run();
+  return c.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Drink Catalog (master list — category, name, sku, low_stock_threshold, image)
+// ---------------------------------------------------------------------------
+
+inventoryRoutes.get("/drinks", async (c) => {
+  const [catsRes, drinksRes] = await Promise.all([
+    c.env.DB.prepare(
+      "SELECT id, name, color, sort_order FROM drink_categories ORDER BY sort_order ASC, name COLLATE NOCASE ASC"
+    ).all(),
+    c.env.DB.prepare(
+      `SELECT d.id, d.category_id, COALESCE(c.name, 'Uncategorized') AS category_name,
+              COALESCE(c.color, '#71717a') AS category_color,
+              COALESCE(c.sort_order, 9999) AS category_sort_order,
+              d.name, d.sku, d.low_stock_threshold, d.image_data, d.sort_order
+       FROM drink_catalog d
+       LEFT JOIN drink_categories c ON c.id = d.category_id
+       ORDER BY COALESCE(c.sort_order, 9999) ASC, d.sort_order ASC, d.name COLLATE NOCASE ASC`
+    ).all(),
+  ]);
+
+  return c.json({
+    categories: catsRes.results ?? [],
+    drinks: drinksRes.results ?? [],
+  });
+});
+
+inventoryRoutes.post("/drinks", async (c) => {
+  let body: {
+    category_id?: number | null;
+    name?: string;
+    sku?: string;
+    low_stock_threshold?: number;
+    image_data?: string;
+  };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid request body" }, 400);
+  }
+
+  const name = body.name?.trim();
+  if (!name || name.length > 80) {
+    return c.json({ error: "Drink name must be 1-80 characters." }, 400);
+  }
+
+  const categoryId =
+    body.category_id !== undefined && body.category_id !== null && body.category_id !== 0
+      ? Number(body.category_id)
+      : null;
+  const sku = (body.sku ?? "").trim().slice(0, 30);
   const threshold = Math.max(0, Math.round(Number(body.low_stock_threshold ?? 0)));
   const imageData = sanitizeImageData(body.image_data);
   if (imageData === null) {
@@ -48,17 +152,32 @@ inventoryRoutes.post("/drinks", async (c) => {
   }
 
   const maxOrder = await c.env.DB.prepare(
-    "SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM drink_catalog"
-  ).first<{ max_order: number }>();
+    "SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM drink_catalog WHERE category_id IS ?"
+  )
+    .bind(categoryId)
+    .first<{ max_order: number }>();
 
   try {
-    const drink = await c.env.DB.prepare(
-      `INSERT INTO drink_catalog (name, low_stock_threshold, image_data, sort_order)
-       VALUES (?, ?, ?, ?)
-       RETURNING id, name, low_stock_threshold, image_data, sort_order`
+    const inserted = await c.env.DB.prepare(
+      `INSERT INTO drink_catalog (category_id, name, sku, low_stock_threshold, image_data, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?)
+       RETURNING id`
     )
-      .bind(name, threshold, imageData, (maxOrder?.max_order ?? -1) + 1)
+      .bind(categoryId, name, sku, threshold, imageData, (maxOrder?.max_order ?? -1) + 1)
+      .first<{ id: number }>();
+
+    const drink = await c.env.DB.prepare(
+      `SELECT d.id, d.category_id, COALESCE(c.name, 'Uncategorized') AS category_name,
+              COALESCE(c.color, '#71717a') AS category_color,
+              COALESCE(c.sort_order, 9999) AS category_sort_order,
+              d.name, d.sku, d.low_stock_threshold, d.image_data, d.sort_order
+       FROM drink_catalog d
+       LEFT JOIN drink_categories c ON c.id = d.category_id
+       WHERE d.id = ?`
+    )
+      .bind(inserted!.id)
       .first();
+
     return c.json({ drink }, 201);
   } catch {
     return c.json({ error: "A drink with that name already exists." }, 409);
@@ -70,28 +189,43 @@ inventoryRoutes.patch("/drinks/:id", async (c) => {
   if (!Number.isInteger(id)) return c.json({ error: "Invalid ID" }, 400);
 
   const existing = await c.env.DB.prepare(
-    "SELECT id, name, low_stock_threshold, image_data FROM drink_catalog WHERE id = ?"
+    "SELECT id, category_id, name, sku, low_stock_threshold, image_data FROM drink_catalog WHERE id = ?"
   )
     .bind(id)
     .first<{
       id: number;
+      category_id: number | null;
       name: string;
+      sku: string;
       low_stock_threshold: number;
       image_data: string;
     }>();
 
   if (!existing) return c.json({ error: "Drink not found." }, 404);
 
-  let body: { name?: string; low_stock_threshold?: number; image_data?: string };
+  let body: {
+    category_id?: number | null;
+    name?: string;
+    sku?: string;
+    low_stock_threshold?: number;
+    image_data?: string;
+  };
   try {
     body = await c.req.json();
   } catch {
     return c.json({ error: "Invalid body" }, 400);
   }
 
-  const name = body.name !== undefined ? body.name.trim().slice(0, 60) : existing.name;
+  const categoryId =
+    body.category_id !== undefined
+      ? body.category_id
+        ? Number(body.category_id)
+        : null
+      : existing.category_id;
+  const name = body.name !== undefined ? body.name.trim().slice(0, 80) : existing.name;
   if (!name) return c.json({ error: "Drink name is required." }, 400);
 
+  const sku = body.sku !== undefined ? body.sku.trim().slice(0, 30) : existing.sku;
   const threshold =
     body.low_stock_threshold !== undefined
       ? Math.max(0, Math.round(Number(body.low_stock_threshold)))
@@ -107,14 +241,26 @@ inventoryRoutes.patch("/drinks/:id", async (c) => {
   }
 
   try {
-    const drink = await c.env.DB.prepare(
+    await c.env.DB.prepare(
       `UPDATE drink_catalog
-       SET name = ?, low_stock_threshold = ?, image_data = ?
-       WHERE id = ?
-       RETURNING id, name, low_stock_threshold, image_data, sort_order`
+       SET category_id = ?, name = ?, sku = ?, low_stock_threshold = ?, image_data = ?
+       WHERE id = ?`
     )
-      .bind(name, threshold, imageData, id)
+      .bind(categoryId, name, sku, threshold, imageData, id)
+      .run();
+
+    const drink = await c.env.DB.prepare(
+      `SELECT d.id, d.category_id, COALESCE(c.name, 'Uncategorized') AS category_name,
+              COALESCE(c.color, '#71717a') AS category_color,
+              COALESCE(c.sort_order, 9999) AS category_sort_order,
+              d.name, d.sku, d.low_stock_threshold, d.image_data, d.sort_order
+       FROM drink_catalog d
+       LEFT JOIN drink_categories c ON c.id = d.category_id
+       WHERE d.id = ?`
+    )
+      .bind(id)
       .first();
+
     return c.json({ drink });
   } catch {
     return c.json({ error: "Another drink already has that name." }, 409);
@@ -184,7 +330,6 @@ inventoryRoutes.post("/sessions", async (c) => {
       .first();
     return c.json({ session }, 201);
   } catch {
-    // If that date already exists, return the existing session so UI can jump right to it
     const existing = await c.env.DB.prepare(
       "SELECT id, count_date, note, created_at FROM stock_sessions WHERE count_date = ?"
     )
@@ -213,29 +358,40 @@ inventoryRoutes.get("/sessions/:id", async (c) => {
 
   if (!session) return c.json({ error: "Stock day not found." }, 404);
 
-  const itemsRes = await c.env.DB.prepare(
-    `SELECT d.id AS drink_id,
-            d.name,
-            d.low_stock_threshold,
-            d.image_data,
-            d.sort_order,
-            COALESCE(sc.quantity, 0) AS quantity,
-            COALESCE(sc.updated_at, '') AS updated_at
-     FROM drink_catalog d
-     LEFT JOIN stock_counts sc
-       ON sc.drink_id = d.id AND sc.session_id = ?
-     ORDER BY d.sort_order ASC, d.name COLLATE NOCASE ASC`
-  )
-    .bind(id)
-    .all();
+  const [catsRes, itemsRes] = await Promise.all([
+    c.env.DB.prepare(
+      "SELECT id, name, color, sort_order FROM drink_categories ORDER BY sort_order ASC, name COLLATE NOCASE ASC"
+    ).all(),
+    c.env.DB.prepare(
+      `SELECT d.id AS drink_id,
+              d.category_id,
+              COALESCE(c.name, 'Uncategorized') AS category_name,
+              COALESCE(c.color, '#71717a') AS category_color,
+              COALESCE(c.sort_order, 9999) AS category_sort_order,
+              d.name,
+              d.sku,
+              d.low_stock_threshold,
+              d.image_data,
+              d.sort_order,
+              COALESCE(sc.quantity, 0) AS quantity,
+              COALESCE(sc.updated_at, '') AS updated_at
+       FROM drink_catalog d
+       LEFT JOIN drink_categories c ON c.id = d.category_id
+       LEFT JOIN stock_counts sc
+         ON sc.drink_id = d.id AND sc.session_id = ?
+       ORDER BY COALESCE(c.sort_order, 9999) ASC, d.sort_order ASC, d.name COLLATE NOCASE ASC`
+    )
+      .bind(id)
+      .all(),
+  ]);
 
   return c.json({
     session,
+    categories: catsRes.results ?? [],
     items: itemsRes.results ?? [],
   });
 });
 
-// Idempotent batch SET counts (zero relative-delta race conditions)
 inventoryRoutes.put("/sessions/:id/counts", async (c) => {
   const sessionId = Number(c.req.param("id"));
   if (!Number.isInteger(sessionId)) return c.json({ error: "Invalid session ID" }, 400);
