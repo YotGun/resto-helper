@@ -11,6 +11,7 @@ import {
   getMonthCalendarDays,
 } from "../lib/dates";
 import { getCached, setCached } from "../lib/cache";
+import { useBackLayer } from "../lib/backNav";
 
 interface TimeOffPageProps {
   employees: Employee[];
@@ -35,6 +36,8 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
   const [loading, setLoading] = useState(() => entries.length === 0);
   const [saving, setSaving] = useState(false);
   const [focusedDate, setFocusedDate] = useState<string | null>(null);
+
+  useBackLayer(Boolean(focusedDate), () => setFocusedDate(null));
 
   const calDays = useMemo(() => getMonthCalendarDays(year, month), [year, month]);
 

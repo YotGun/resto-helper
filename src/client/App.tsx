@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, setUnauthorizedHandler } from "./api";
 import { clearAppCache } from "./lib/cache";
+import { initBackNav, pushTabBack, resetBackNav } from "./lib/backNav";
 import type { AppSettings, AuthStatus, Employee } from "./types";
 import { useLiveSync, type SyncScope } from "./lib/useLiveSync";
 import { LockScreen } from "./components/LockScreen";
@@ -44,7 +45,9 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    initBackNav();
     setUnauthorizedHandler(() => {
+      resetBackNav();
       setAuth((prev) =>
         prev ? { ...prev, authenticated: false } : { authenticated: false, turnstileSiteKey: "", turnstileRequired: false }
       );
@@ -93,7 +96,19 @@ export function App() {
     handleSyncEvent
   );
 
+  const handleSelectTab = useCallback(
+    (nextTab: AppTab) => {
+      setActiveTab((current) => {
+        if (current === nextTab) return current;
+        pushTabBack(() => setActiveTab(current));
+        return nextTab;
+      });
+    },
+    []
+  );
+
   const handleLock = async () => {
+    resetBackNav();
     clearAppCache();
     await api.logout().catch(() => {});
     setAuth((prev) => (prev ? { ...prev, authenticated: false } : null));
@@ -122,7 +137,7 @@ export function App() {
   return (
     <Layout
       activeTab={activeTab}
-      onSelectTab={setActiveTab}
+      onSelectTab={handleSelectTab}
       theme={theme}
       onToggleTheme={toggleTheme}
       onLock={handleLock}
@@ -147,7 +162,7 @@ export function App() {
           {activeTab === "inventory" && (
             <InventoryPage
               syncTick={inventorySyncTick}
-              onGoToDrinks={() => setActiveTab("drinks")}
+              onGoToDrinks={() => handleSelectTab("drinks")}
             />
           )}
           {activeTab === "drinks" && <DrinksPage syncTick={inventorySyncTick} />}

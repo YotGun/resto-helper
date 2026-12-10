@@ -33,6 +33,7 @@ import {
   getWeekDates,
 } from "../lib/dates";
 import { getCached, setCached } from "../lib/cache";
+import { useBackLayer } from "../lib/backNav";
 import { ScheduleExportModal } from "./ScheduleExportModal";
 
 interface SchedulePageProps {
@@ -140,6 +141,9 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
   const [modalError, setModalError] = useState("");
   const [saving, setSaving] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
+
+  useBackLayer(Boolean(modal), () => setModal(null));
+  useBackLayer(exportOpen, () => setExportOpen(false));
 
   // Schedule zoom state (allows zooming out to fit the whole 7-day week on mobile)
   const [zoom, setZoom] = useState<number>(1);

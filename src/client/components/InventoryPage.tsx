@@ -24,6 +24,7 @@ import {
   parseIsoDate,
 } from "../lib/dates";
 import { getCached, setCached } from "../lib/cache";
+import { useBackLayer } from "../lib/backNav";
 import { StockExportModal } from "./StockExportModal";
 
 function formatQty(qty: number): string {
@@ -243,6 +244,12 @@ export function InventoryPage({ syncTick = 0, onGoToDrinks }: InventoryPageProps
     setActiveSessionId(null);
     loadSessions(true);
   };
+
+  useBackLayer(activeSessionId !== null, () => {
+    goBackToGrid();
+  });
+  useBackLayer(newDayModal, () => setNewDayModal(false));
+  useBackLayer(Boolean(exportModalMode), () => setExportModalMode(null));
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,

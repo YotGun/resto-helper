@@ -14,6 +14,7 @@ import { api, ApiError } from "../api";
 import type { DrinkCatalogItem, DrinkCategory } from "../types";
 import { compressDrinkImage } from "../lib/imageUtils";
 import { getCached, setCached } from "../lib/cache";
+import { useBackLayer } from "../lib/backNav";
 
 const CATEGORY_COLORS = [
   "#dc2626", // Red
@@ -57,6 +58,8 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
   const [saving, setSaving] = useState(false);
   const [processingImg, setProcessingImg] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useBackLayer(Boolean(modal), () => setModal(null));
 
   // Add category inline
   const [addingCat, setAddingCat] = useState(false);
