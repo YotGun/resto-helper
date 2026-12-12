@@ -71,6 +71,53 @@ function parsePresetTimeMinutes(part: string, section: ShiftSection, isEnd: bool
   return hour24 * 60 + m;
 }
 
+// Closing ("C") ends at 10 PM, except Friday/Saturday (day_index 4/5) which close at midnight
+function closingMinutes(dayIndex: number): number {
+  return dayIndex === 4 || dayIndex === 5 ? 24 * 60 : 22 * 60;
+}
+
+/** Shift length in minutes, or null if the time string can't be parsed. */
+function shiftDurationMinutes(shift: Shift): number | null {
+  const [rawStart = "", rawEnd = ""] = shift.time_str.split("-").map((p) => p.trim());
+  if (!rawStart || !rawEnd) return null;
+  const start = parsePresetTimeMinutes(rawStart, shift.section, false);
+  const end =
+    rawEnd.toUpperCase() === "C"
+      ? closingMinutes(shift.day_index)
+      : parsePresetTimeMinutes(rawEnd, shift.section, true);
+  if (start === Number.MAX_SAFE_INTEGER || end === Number.MAX_SAFE_INTEGER) return null;
+  if (end <= start) return null;
+  return end - start;
+}
+
+type RoleGroup = "server" | "busser" | "other";
+
+const ROLE_GROUP_META: Array<{ key: RoleGroup; title: string }> = [
+  { key: "server", title: "Servers" },
+  { key: "busser", title: "Bussers" },
+  { key: "other", title: "Others" },
+];
+
+function roleGroupOf(roleCode: string): RoleGroup {
+  const code = roleCode.trim().toUpperCase();
+  if (code === "S" || code === "TS") return "server";
+  if (code === "B") return "busser";
+  return "other";
+}
+
+interface EmployeeWeekSummary {
+  employeeId: number;
+  name: string;
+  shifts: number;
+  minutes: number;
+  unparsed: number;
+}
+
+function formatHours(minutes: number): string {
+  const h = minutes / 60;
+  return `${Number.isInteger(h) ? h : h.toFixed(1)}h`;
+}
+
 function groupTimePresetsByStart(
   presets: string[],
   section: ShiftSection
@@ -115,6 +162,8 @@ interface ShiftModalState {
   employeeId: number | null;
   customLabel: string;
   roleCode: string;
+  /** Role step done (roleCode "" can mean an explicit "None") */
+  roleChosen: boolean;
   timeStr: string;
   customTimeMode: boolean;
   customStart: string;
@@ -389,9 +438,62 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     return map;
   }, [shifts]);
 
+  // Weekly shift counts / hours per employee, grouped by the role of each shift
+  const weekSummary = useMemo(() => {
+    const groups = new Map<RoleGroup, Map<number, EmployeeWeekSummary>>(
+      ROLE_GROUP_META.map((g) => [g.key, new Map()])
+    );
+    const nameLookup = new Map(employees.map((e) => [e.id, e.name]));
+    for (const s of shifts) {
+      if (s.employee_id === null) continue;
+      const group = groups.get(roleGroupOf(s.role_code))!;
+      let entry = group.get(s.employee_id);
+      if (!entry) {
+        entry = {
+          employeeId: s.employee_id,
+          name: s.employee_name || nameLookup.get(s.employee_id) || "Unknown",
+          shifts: 0,
+          minutes: 0,
+          unparsed: 0,
+        };
+        group.set(s.employee_id, entry);
+      }
+      entry.shifts += 1;
+      const mins = shiftDurationMinutes(s);
+      if (mins === null) entry.unparsed += 1;
+      else entry.minutes += mins;
+    }
+    return ROLE_GROUP_META.map((g) => {
+      const rows = Array.from(groups.get(g.key)!.values()).sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
+      );
+      return {
+        ...g,
+        rows,
+        totalShifts: rows.reduce((n, r) => n + r.shifts, 0),
+        totalMinutes: rows.reduce((n, r) => n + r.minutes, 0),
+      };
+    }).filter((g) => g.key !== "other" || g.rows.length > 0);
+  }, [shifts, employees]);
+
+  // Highlight all of one person's shifts: hover (desktop) or tap a name in the summary (pinned)
+  const [hoverEmployeeId, setHoverEmployeeId] = useState<number | null>(null);
+  const [pinnedEmployeeId, setPinnedEmployeeId] = useState<number | null>(null);
+  const highlightEmployeeId = hoverEmployeeId ?? pinnedEmployeeId;
+  const scheduleCardRef = useRef<HTMLDivElement | null>(null);
+
+  const togglePinnedEmployee = (id: number) => {
+    const next = pinnedEmployeeId === id ? null : id;
+    setPinnedEmployeeId(next);
+    if (next !== null) {
+      const card = scheduleCardRef.current;
+      if (card && card.getBoundingClientRect().top < 0) {
+        card.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+  };
+
   const openCreateModal = (dayIndex: number, section: ShiftSection) => {
-    const defaultPresets =
-      section === "morning" ? settings.timePresets.morning : settings.timePresets.evening;
     setModalError("");
     setModal({
       mode: "create",
@@ -402,13 +504,48 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
       isTrial: false,
       employeeId: null,
       customLabel: "",
-      roleCode: settings.roles[0]?.code ?? "S",
-      timeStr: defaultPresets[0] ?? (section === "morning" ? "11:00-4:00" : "4:00-C"),
+      roleCode: "",
+      roleChosen: false,
+      timeStr: "",
       customTimeMode: false,
-      customStart: section === "morning" ? "11:00" : "4:00",
-      customEnd: section === "morning" ? "4:00" : "9:00",
-      isClosing: section === "evening",
+      customStart: "",
+      customEnd: "",
+      isClosing: false,
     });
+  };
+
+  // Create flow: which step still needs an answer (Name → Role → Time), or null when complete
+  const firstUnfilledField = (s: ShiftModalState): ShiftEditField | null => {
+    const nameDone =
+      s.isTrial || (s.isCustomPerson ? s.customLabel.trim() !== "" : s.employeeId !== null);
+    if (!nameDone) return "name";
+    if (!s.roleChosen && !s.isTrial) return "role";
+    const timeDone = s.customTimeMode
+      ? s.customStart.trim() !== "" && (s.isClosing || s.customEnd.trim() !== "")
+      : s.timeStr.trim() !== "";
+    if (!timeDone) return "time";
+    return null;
+  };
+
+  const advanceCreate = (next: ShiftModalState) => {
+    const field = firstUnfilledField(next);
+    if (field === null) {
+      commitShift(next);
+      return;
+    }
+    if (field === next.field) {
+      setModalError(
+        field === "name"
+          ? "Enter a custom label."
+          : field === "time"
+            ? "Enter a start and end time."
+            : "Pick a role."
+      );
+      setModal(next);
+      return;
+    }
+    setModalError("");
+    setModal({ ...next, field });
   };
 
   const openEditField = (shift: Shift, field: ShiftEditField) => {
@@ -429,6 +566,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
       employeeId: shift.employee_id,
       customLabel: shift.custom_label,
       roleCode: isTrial ? "" : shift.role_code,
+      roleChosen: true,
       timeStr: shift.time_str,
       customTimeMode: field === "time" && !inPresets,
       customStart: startPart || "11:00",
@@ -488,7 +626,8 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
 
   const handleSaveShift = async () => {
     if (!modal) return;
-    await commitShift(modal);
+    if (modal.mode === "create") advanceCreate(modal);
+    else await commitShift(modal);
   };
 
   const handleDeleteShift = async (id: number) => {
@@ -647,6 +786,11 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
     const personName = shift.employee_name || shift.custom_label || "Shift";
     const isTrialShift =
       !shift.employee_id && shift.custom_label.trim().toLowerCase() === "trial";
+    const isHighlighted =
+      highlightEmployeeId !== null && shift.employee_id === highlightEmployeeId;
+    // Only dim the rest of the grid for a pinned (tapped) highlight, so plain mouse movement doesn't flicker
+    const isDimmed =
+      pinnedEmployeeId !== null && highlightEmployeeId === pinnedEmployeeId && !isHighlighted;
 
     return (
       <td
@@ -654,8 +798,16 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
         className="p-0 border-r last:border-r-0 border-zinc-200/80 dark:border-zinc-800/80 align-middle"
       >
         <div
-          className={`group w-full h-11 flex items-center transition-colors ${
-            hasConflict
+          onMouseEnter={
+            shift.employee_id !== null ? () => setHoverEmployeeId(shift.employee_id) : undefined
+          }
+          onMouseLeave={() => setHoverEmployeeId(null)}
+          className={`group w-full h-11 flex items-center transition-[colors,opacity] ${
+            isHighlighted ? "ring-2 ring-inset ring-amber-500 " : ""
+          }${isDimmed ? "opacity-35 " : ""}${
+            isHighlighted && !hasConflict && !hasOverlap
+              ? "bg-amber-500/15 text-zinc-900 dark:text-zinc-100"
+              : hasConflict
               ? "bg-red-500/15 text-red-600 dark:text-red-300"
               : hasOverlap
                 ? "bg-orange-500/15 text-orange-700 dark:text-orange-300"
@@ -847,7 +999,9 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
       )}
 
       {/* Unified Interactive Live Schedule Sheet */}
-      <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 overflow-hidden shadow-sm">
+      <div
+        ref={scheduleCardRef}
+        className="scroll-mt-3 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 overflow-hidden shadow-sm">
         {/* Sheet Header + Zoom Controls */}
         <div className="px-3 sm:px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -1027,6 +1181,93 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
         )}
       </div>
 
+      {/* Week Summary: shifts + hours per person, grouped by role */}
+      {!loading && (
+        <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-sm">
+          <div className="px-3 sm:px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+            <h2 className="text-base font-bold tracking-tight">Week Summary</h2>
+            <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              {pinnedEmployeeId !== null ? (
+                <button
+                  type="button"
+                  onClick={() => setPinnedEmployeeId(null)}
+                  className="font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+                >
+                  Clear highlight
+                </button>
+              ) : (
+                "Tap a name to highlight their shifts"
+              )}
+            </span>
+          </div>
+
+          <div
+            className={`grid gap-4 p-3 sm:p-4 ${
+              weekSummary.length > 2 ? "md:grid-cols-3" : "md:grid-cols-2"
+            }`}
+          >
+            {weekSummary.map((group) => (
+              <div key={group.key} className="min-w-0">
+                <div className="flex items-baseline justify-between gap-2 pb-1.5 mb-1 border-b border-zinc-100 dark:border-zinc-800">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
+                    {group.title}
+                  </h3>
+                  <span className="text-[11px] text-zinc-500 tabular-nums">
+                    {group.totalShifts} shifts /{" "}
+                    {formatHours(group.totalMinutes)}
+                  </span>
+                </div>
+
+                {group.rows.length === 0 ? (
+                  <p className="py-2 text-xs text-zinc-400 dark:text-zinc-500">
+                    No one scheduled yet.
+                  </p>
+                ) : (
+                  <ul className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto]">
+                    {group.rows.map((row) => {
+                      const active = highlightEmployeeId === row.employeeId;
+                      return (
+                        <li key={row.employeeId} className="col-span-5 grid grid-cols-subgrid">
+                          <button
+                            type="button"
+                            onClick={() => togglePinnedEmployee(row.employeeId)}
+                            onMouseEnter={() => setHoverEmployeeId(row.employeeId)}
+                            onMouseLeave={() => setHoverEmployeeId(null)}
+                            className={`col-span-5 grid grid-cols-subgrid items-baseline px-2 py-1.5 rounded-lg text-sm text-left transition-colors ${
+                              active
+                                ? "bg-amber-500/15 ring-1 ring-inset ring-amber-500"
+                                : "hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                            }`}
+                          >
+                            <span className="min-w-0 truncate pr-2 font-medium">{row.name}</span>
+                              <span className="text-right text-xs tabular-nums font-semibold text-zinc-900 dark:text-zinc-100">
+                                {row.shifts}
+                              </span>
+                              <span className="pl-1 text-xs text-zinc-500 dark:text-zinc-400">shifts</span>
+                              <span className="px-1 text-xs text-zinc-500 dark:text-zinc-400">/</span>
+                              <span className="text-right text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+                                {formatHours(row.minutes)}
+                                {row.unparsed > 0 && (
+                                  <span
+                                    className="text-orange-500"
+                                    title={`${row.unparsed} shift time(s) couldn't be read, not counted in hours`}
+                                  >
+                                    +?
+                                  </span>
+                                )}
+                              </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Exact 1:1 Template.jpg Export Modal */}
       {exportOpen && (
         <ScheduleExportModal
@@ -1077,45 +1318,68 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
               </button>
             </div>
 
-            {/* When creating a new shift: compact pills to tweak default Role / Time before 1-tapping a name */}
+            {/* When creating a new shift: full-width step tabs (Employee → Role → Time) */}
             {modal.mode === "create" && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setModal((m) => (m ? { ...m, field: "name" } : null))}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
-                    modal.field === "name"
-                      ? "bg-amber-500 border-amber-500 text-zinc-950"
-                      : "bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300"
-                  }`}
-                >
-                  Employee
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setModal((m) => (m ? { ...m, field: "role" } : null))}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
-                    modal.field === "role"
-                      ? "bg-amber-500 border-amber-500 text-zinc-950"
-                      : "bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300"
-                  }`}
-                >
-                  Role: {modal.roleCode || "None"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setModal((m) => (m ? { ...m, field: "time" } : null))}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
-                    modal.field === "time"
-                      ? "bg-amber-500 border-amber-500 text-zinc-950"
-                      : "bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300"
-                  }`}
-                >
-                  Time:{" "}
-                  {modal.customTimeMode
-                    ? `${modal.customStart.trim()}-${modal.isClosing ? "C" : modal.customEnd.trim()}`
-                    : modal.timeStr}
-                </button>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    {
+                      field: "name" as const,
+                      label: "Employee",
+                      value: modal.isTrial
+                        ? "Trial"
+                        : modal.isCustomPerson
+                          ? modal.customLabel.trim()
+                          : (employees.find((e) => e.id === modal.employeeId)?.name ?? ""),
+                    },
+                    {
+                      field: "role" as const,
+                      label: "Role",
+                      value: modal.isTrial
+                        ? "—"
+                        : modal.roleChosen
+                          ? modal.roleCode || "None"
+                          : "",
+                    },
+                    {
+                      field: "time" as const,
+                      label: "Time",
+                      value: modal.customTimeMode
+                        ? modal.customStart.trim()
+                          ? `${modal.customStart.trim()}-${modal.isClosing ? "C" : modal.customEnd.trim()}`
+                          : ""
+                        : modal.timeStr,
+                    },
+                  ]
+                ).map((tab) => {
+                  const active = modal.field === tab.field;
+                  return (
+                    <button
+                      key={tab.field}
+                      type="button"
+                      onClick={() => {
+                        setModalError("");
+                        setModal((m) => (m ? { ...m, field: tab.field } : null));
+                      }}
+                      className={`min-w-0 h-14 px-2 rounded-xl border flex flex-col items-center justify-center transition-colors ${
+                        active
+                          ? "bg-amber-500 border-amber-500 text-zinc-950"
+                          : "bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:border-amber-500/60"
+                      }`}
+                    >
+                      <span
+                        className={`text-[10px] font-bold uppercase tracking-wider ${
+                          active ? "text-zinc-900/80" : "text-zinc-500 dark:text-zinc-400"
+                        }`}
+                      >
+                        {tab.label}
+                      </span>
+                      <span className="w-full truncate text-sm font-semibold tabular-nums leading-tight">
+                        {tab.value || "—"}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
 
@@ -1132,9 +1396,12 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                               ...m,
                               isCustomPerson: !m.isCustomPerson,
                               isTrial: false,
-                              roleCode: !m.isCustomPerson
-                                ? ""
-                                : m.roleCode || settings.roles[0]?.code || "S",
+                              roleCode:
+                                m.mode === "create"
+                                  ? m.roleCode
+                                  : !m.isCustomPerson
+                                    ? ""
+                                    : m.roleCode || settings.roles[0]?.code || "S",
                             }
                           : null
                       )
@@ -1177,14 +1444,22 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                           type="button"
                           disabled={Boolean(bookedOff) || saving}
                           onClick={() => {
-                            const next: ShiftModalState = {
+                            if (modal.mode === "create") {
+                              advanceCreate({
+                                ...modal,
+                                isCustomPerson: false,
+                                isTrial: false,
+                                employeeId: emp.id,
+                              });
+                              return;
+                            }
+                            commitShift({
                               ...modal,
                               isCustomPerson: false,
                               isTrial: false,
                               employeeId: emp.id,
                               roleCode: modal.roleCode || settings.roles[0]?.code || "S",
-                            };
-                            commitShift(next);
+                            });
                           }}
                           title={
                             bookedOff
@@ -1232,7 +1507,8 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                           employeeId: null,
                           roleCode: "",
                         };
-                        commitShift(next);
+                        if (modal.mode === "create") advanceCreate(next);
+                        else commitShift(next);
                       }}
                       className={`h-12 px-2.5 rounded-xl text-xs font-medium text-left flex flex-col justify-center transition-all border ${
                         modal.mode === "edit" && modal.isTrial
@@ -1259,7 +1535,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                       disabled={saving}
                       onClick={() => {
                         if (modal.mode === "create") {
-                          setModal((m) => (m ? { ...m, roleCode: r.code, field: "name" } : null));
+                          advanceCreate({ ...modal, roleCode: r.code, roleChosen: true });
                         } else {
                           commitShift({ ...modal, roleCode: r.code });
                         }
@@ -1286,7 +1562,7 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                   disabled={saving}
                   onClick={() => {
                     if (modal.mode === "create") {
-                      setModal((m) => (m ? { ...m, roleCode: "", field: "name" } : null));
+                      advanceCreate({ ...modal, roleCode: "", roleChosen: true });
                     } else {
                       commitShift({ ...modal, roleCode: "" });
                     }
@@ -1336,16 +1612,11 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                               disabled={saving}
                               onClick={() => {
                                 if (modal.mode === "create") {
-                                  setModal((m) =>
-                                    m
-                                      ? {
-                                          ...m,
-                                          timeStr: preset,
-                                          customTimeMode: false,
-                                          field: "name",
-                                        }
-                                      : null
-                                  );
+                                  advanceCreate({
+                                    ...modal,
+                                    timeStr: preset,
+                                    customTimeMode: false,
+                                  });
                                 } else {
                                   commitShift({
                                     ...modal,
@@ -1442,23 +1713,22 @@ export function SchedulePage({ employees, settings, syncTick = 0 }: SchedulePage
                   (modal.field === "time" && modal.customTimeMode)) && (
                   <button
                     type="button"
-                    onClick={() => {
-                      if (modal.mode === "create" && modal.field === "time") {
-                        setModal((m) => (m ? { ...m, field: "name" } : null));
-                      } else {
-                        handleSaveShift();
-                      }
-                    }}
+                    onClick={handleSaveShift}
                     disabled={saving}
                     className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950 shadow-sm disabled:opacity-50"
                   >
                     {saving
                       ? "Saving..."
-                      : modal.mode === "create" && modal.field === "time"
-                        ? "Apply Time"
-                        : modal.mode === "create"
+                      : modal.mode === "create"
+                        ? // "Add Shift" when this is the last step left; otherwise "Next"
+                          firstUnfilledField(
+                            modal.field === "name"
+                              ? { ...modal, isTrial: false, isCustomPerson: true, customLabel: "x" }
+                              : { ...modal, customTimeMode: false, timeStr: "x" }
+                          ) === null
                           ? "Add Shift"
-                          : "Save"}
+                          : "Next"
+                        : "Save"}
                   </button>
                 )}
               </div>
