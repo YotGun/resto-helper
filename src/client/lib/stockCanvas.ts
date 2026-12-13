@@ -1,7 +1,7 @@
 import type { StockCountItem, StockSession } from "../types";
 import { formatSessionTime, parseIsoDate } from "./dates";
 
-const UI_FONT = '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+const UI_FONT = '"Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const MONO_FONT = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 
 interface CategoryGroup {

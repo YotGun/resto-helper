@@ -1,9 +1,12 @@
-const DEFAULT_PATTERN = "1,2,3,5,7,8,9";
+// PBKDF2 hash of the starting unlock pattern, used only when a brand-new database is seeded.
+// The pattern itself is not stored in the repo. Change it in Settings after the first deploy.
+const DEFAULT_PATTERN_HASH =
+  "pbkdf2$100000$bfc0ad0a05de412fe5a9a153cea8042f$8cfc4df8b81b6488a86115c19d79b4966fc3a44f917e32f8c854375e585a134e";
 const SESSION_COOKIE_NAME = "tansen_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 const PBKDF2_ITERATIONS = 100_000;
 
-export { DEFAULT_PATTERN, SESSION_COOKIE_NAME, SESSION_TTL_SECONDS };
+export { DEFAULT_PATTERN_HASH, SESSION_COOKIE_NAME, SESSION_TTL_SECONDS };
 
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -206,7 +209,8 @@ export async function recordAuthFailure(db: D1Database, ip: string): Promise<{ r
     let lockDuration = 0;
 
     if (key === "__global__") {
-      if (attempts >= 25) lockDuration = 300;
+      // High threshold so one bad actor can't keep every device locked out
+      if (attempts >= 100) lockDuration = 300;
     } else {
       if (attempts >= 15) lockDuration = 3600;
       else if (attempts >= 10) lockDuration = 900;
@@ -234,26 +238,4 @@ export async function recordAuthFailure(db: D1Database, ip: string): Promise<{ r
 
 export async function clearAuthFailure(db: D1Database, ip: string): Promise<void> {
   await db.prepare("DELETE FROM auth_lockouts WHERE ip = ?").bind(ip).run();
-}
-
-export async function verifyTurnstileToken(
-  token: string | undefined,
-  secretKey: string | undefined,
-  ip: string
-): Promise<boolean> {
-  if (!secretKey) return true; // Local dev without Turnstile secret
-  if (!token) return false;
-
-  const form = new URLSearchParams();
-  form.set("secret", secretKey);
-  form.set("response", token);
-  form.set("remoteip", ip);
-
-  const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-    method: "POST",
-    body: form,
-  });
-  if (!res.ok) return false;
-  const data = (await res.json()) as { success?: boolean };
-  return Boolean(data.success);
 }

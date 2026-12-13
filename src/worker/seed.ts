@@ -1,9 +1,24 @@
-import { DEFAULT_PATTERN, hashPattern } from "./auth";
+import { DEFAULT_PATTERN_HASH } from "./auth";
+
+export type RoleGroup = "server" | "busser" | "other";
 
 export interface RoleDefinition {
   code: string;
   label: string;
+  /** Which Week Summary column (and coverage rule) this role counts toward */
+  group?: RoleGroup;
 }
+
+/** Minimum staff per group per section; 0 turns the warning off */
+export interface CoverageRules {
+  morning: { server: number; busser: number };
+  evening: { server: number; busser: number };
+}
+
+export const DEFAULT_COVERAGE: CoverageRules = {
+  morning: { server: 0, busser: 0 },
+  evening: { server: 0, busser: 0 },
+};
 
 export interface SheetConfig {
   bannerText: string;
@@ -23,11 +38,11 @@ export const DEFAULT_SHEET_CONFIG: SheetConfig = {
 };
 
 export const DEFAULT_ROLES: RoleDefinition[] = [
-  { code: "S", label: "Server" },
-  { code: "TS", label: "Training Server" },
-  { code: "Bar", label: "Bartender" },
-  { code: "H+B", label: "Host + Busser" },
-  { code: "B", label: "Busser" },
+  { code: "S", label: "Server", group: "server" },
+  { code: "TS", label: "Training Server", group: "server" },
+  { code: "Bar", label: "Bartender", group: "other" },
+  { code: "H+B", label: "Host + Busser", group: "other" },
+  { code: "B", label: "Busser", group: "busser" },
 ];
 
 export const DEFAULT_TIME_PRESETS: TimePresets = {
@@ -174,7 +189,11 @@ const INITIAL_DRINK_CATALOG: Array<{
   },
 ];
 
+// Once seeding is confirmed, this isolate skips the check on later requests
+let seededInThisIsolate = false;
+
 export async function ensureSeeded(db: D1Database): Promise<void> {
+  if (seededInThisIsolate) return;
   const markers = await db
     .prepare("SELECT key, value FROM app_settings WHERE key IN ('seeded_v1', 'seeded_drinks_v2')")
     .all<{ key: string; value: string }>();
@@ -182,9 +201,8 @@ export async function ensureSeeded(db: D1Database): Promise<void> {
   const markerMap = new Map((markers.results ?? []).map((r) => [r.key, r.value]));
 
   if (markerMap.get("seeded_v1") !== "1") {
-    const patternHash = await hashPattern(DEFAULT_PATTERN);
     const settingsEntries: Array<[string, string]> = [
-      ["pattern_hash", patternHash],
+      ["pattern_hash", DEFAULT_PATTERN_HASH],
       ["session_version", "1"],
       ["sheet_config", JSON.stringify(DEFAULT_SHEET_CONFIG)],
       ["roles", JSON.stringify(DEFAULT_ROLES)],
@@ -232,8 +250,8 @@ export async function ensureSeeded(db: D1Database): Promise<void> {
         drinkBatch.push(
           db
             .prepare(
-              `INSERT INTO drink_catalog (name, category_id, sku, low_stock_threshold, image_data, sort_order)
-               VALUES (?, ?, ?, 0, '', ?)
+              `INSERT INTO drink_catalog (name, category_id, sku, low_stock_threshold, sort_order)
+               VALUES (?, ?, ?, 0, ?)
                ON CONFLICT(name) DO UPDATE SET
                  category_id = COALESCE(drink_catalog.category_id, excluded.category_id),
                  sku = CASE WHEN drink_catalog.sku = '' THEN excluded.sku ELSE drink_catalog.sku END`
@@ -248,6 +266,8 @@ export async function ensureSeeded(db: D1Database): Promise<void> {
     );
     await db.batch(drinkBatch);
   }
+
+  seededInThisIsolate = true;
 }
 
 export async function getSetting(db: D1Database, key: string): Promise<string | null> {

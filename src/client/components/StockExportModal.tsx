@@ -21,6 +21,8 @@ export function StockExportModal({
   const [lowOnly, setLowOnly] = useState(initialLowOnly);
   const [copied, setCopied] = useState(false);
   const [canShare, setCanShare] = useState(false);
+  // Phones send the image on (Messages, WhatsApp) far more often than they save it
+  const sharePrimary = canShare && window.matchMedia("(pointer: coarse)").matches;
 
   const lowCount = items.filter(
     (i) => i.low_stock_threshold > 0 && i.quantity < i.low_stock_threshold
@@ -70,8 +72,9 @@ export function StockExportModal({
           files: [file],
         });
         return;
-      } catch {
-        // Cancelled or unsupported; fallback to download
+      } catch (err) {
+        // Closing the share sheet isn't a failure: don't download instead
+        if (err instanceof DOMException && err.name === "AbortError") return;
       }
     }
     handleDownload();
@@ -151,7 +154,7 @@ export function StockExportModal({
             <button
               type="button"
               onClick={handleShare}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
+              className={sharePrimary ? "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950" : "inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-100"}
             >
               <Share2 className="w-4 h-4" />
               Share
@@ -161,7 +164,7 @@ export function StockExportModal({
           <button
             type="button"
             onClick={handleDownload}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950"
+            className={sharePrimary ? "inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-100" : "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950"}
           >
             <Download className="w-4 h-4" />
             Save PNG

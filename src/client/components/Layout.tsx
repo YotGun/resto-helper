@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   CalendarDays,
   CalendarOff,
@@ -7,10 +7,9 @@ import {
   Package,
   Settings,
   Sun,
-  Wine,
 } from "lucide-react";
 
-export type AppTab = "schedule" | "timeoff" | "inventory" | "drinks" | "settings";
+export type AppTab = "schedule" | "timeoff" | "inventory" | "settings";
 
 interface LayoutProps {
   activeTab: AppTab;
@@ -26,7 +25,6 @@ const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ 
   { id: "schedule", label: "Schedule", icon: CalendarDays },
   { id: "timeoff", label: "Booked Off", icon: CalendarOff },
   { id: "inventory", label: "Stock", icon: Package },
-  { id: "drinks", label: "Drinks", icon: Wine },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -39,10 +37,23 @@ export function Layout({
   liveConnected = false,
   children,
 }: LayoutProps) {
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
+
+  const syncLabel = liveConnected ? "Live" : online ? "Reconnecting" : "Offline";
+
   return (
     <div className="min-h-dvh flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
       {/* Top header */}
-      <header className="sticky top-0 z-30 backdrop-blur-md bg-white/85 dark:bg-zinc-950/85 border-b border-zinc-200 dark:border-zinc-800/90">
+      <header className="sticky top-0 z-30 backdrop-blur-md bg-white/85 dark:bg-zinc-950/85 border-b border-zinc-200 dark:border-zinc-800/90 pt-[env(safe-area-inset-top)]">
         <div className="max-w-[1600px] mx-auto w-full px-3 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center font-bold text-amber-500 text-sm">
@@ -52,17 +63,27 @@ export function Layout({
             <span
               title={
                 liveConnected
-                  ? "Live sync connected across devices"
-                  : "Reconnecting live sync..."
+                  ? "Changes from other phones show up live"
+                  : online
+                    ? "Reconnecting: changes from other phones won't show until it's back"
+                    : "No connection: changes from other phones won't show"
               }
-              className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400"
+              className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border ${
+                !liveConnected && !online
+                  ? "bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-400"
+                  : "bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400"
+              }`}
             >
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  liveConnected ? "bg-emerald-500 animate-pulse" : "bg-zinc-400"
+                  liveConnected
+                    ? "bg-emerald-500 animate-pulse"
+                    : online
+                      ? "bg-amber-500"
+                      : "bg-red-500"
                 }`}
               />
-              {liveConnected ? "Live" : "Syncing"}
+              {syncLabel}
             </span>
           </div>
 
@@ -120,7 +141,7 @@ export function Layout({
 
       {/* Mobile bottom tab bar */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 backdrop-blur-md bg-white/95 dark:bg-zinc-950/95 border-t border-zinc-200 dark:border-zinc-800 px-1.5 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
-        <div className="grid grid-cols-5 gap-0.5">
+        <div className="grid grid-cols-4 gap-0.5">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
             return (
@@ -128,7 +149,7 @@ export function Layout({
                 key={id}
                 type="button"
                 onClick={() => onSelectTab(id)}
-                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
                   active
                     ? "text-amber-500 bg-amber-500/10"
                     : "text-zinc-500 dark:text-zinc-400"

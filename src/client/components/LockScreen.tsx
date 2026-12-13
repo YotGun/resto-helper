@@ -1,97 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Lock, Moon, Sun, ShieldCheck } from "lucide-react";
 import { api, ApiError } from "../api";
 import { PatternLock } from "./PatternLock";
 
 interface LockScreenProps {
-  turnstileSiteKey: string;
-  turnstileRequired: boolean;
   onUnlocked: () => void;
   theme: "dark" | "light";
   onToggleTheme: () => void;
 }
 
-declare global {
-  interface Window {
-    turnstile?: {
-      render: (
-        el: HTMLElement,
-        opts: {
-          sitekey: string;
-          size?: "normal" | "compact" | "invisible";
-          callback?: (token: string) => void;
-          "expired-callback"?: () => void;
-          "error-callback"?: () => void;
-        }
-      ) => string;
-      reset: (widgetId?: string) => void;
-      remove: (widgetId?: string) => void;
-    };
-  }
-}
-
-export function LockScreen({
-  turnstileSiteKey,
-  turnstileRequired,
-  onUnlocked,
-  theme,
-  onToggleTheme,
-}: LockScreenProps) {
+export function LockScreen({ onUnlocked, theme, onToggleTheme }: LockScreenProps) {
   const [status, setStatus] = useState<"idle" | "error" | "success">("idle");
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [lockSeconds, setLockSeconds] = useState(0);
-  const [turnstileToken, setTurnstileToken] = useState<string>("");
-
-  const turnstileRef = useRef<HTMLDivElement | null>(null);
-  const widgetIdRef = useRef<string | null>(null);
-
-  // Load Cloudflare Turnstile script when required & site key present
-  useEffect(() => {
-    if (!turnstileSiteKey || !turnstileRequired) return;
-
-    let cancelled = false;
-    const renderWidget = () => {
-      if (cancelled || !turnstileRef.current || !window.turnstile) return;
-      if (widgetIdRef.current) return;
-      widgetIdRef.current = window.turnstile.render(turnstileRef.current, {
-        sitekey: turnstileSiteKey,
-        callback: (token) => setTurnstileToken(token),
-        "expired-callback": () => setTurnstileToken(""),
-        "error-callback": () => setTurnstileToken(""),
-      });
-    };
-
-    if (window.turnstile) {
-      renderWidget();
-    } else {
-      const existing = document.querySelector<HTMLScriptElement>(
-        'script[src*="challenges.cloudflare.com/turnstile"]'
-      );
-      if (existing) {
-        existing.addEventListener("load", renderWidget);
-      } else {
-        const script = document.createElement("script");
-        script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-        script.async = true;
-        script.defer = true;
-        script.onload = renderWidget;
-        document.head.appendChild(script);
-      }
-    }
-
-    return () => {
-      cancelled = true;
-      if (widgetIdRef.current && window.turnstile) {
-        try {
-          window.turnstile.remove(widgetIdRef.current);
-        } catch {
-          // ignore
-        }
-        widgetIdRef.current = null;
-      }
-    };
-  }, [turnstileSiteKey, turnstileRequired]);
 
   useEffect(() => {
     if (lockSeconds <= 0) return;
@@ -114,7 +36,7 @@ export function LockScreen({
       setBusy(true);
       setErrorMsg("");
       try {
-        await api.login(pattern, turnstileToken || undefined);
+        await api.login(pattern);
         setStatus("success");
         setTimeout(() => onUnlocked(), 250);
       } catch (err) {
@@ -127,17 +49,12 @@ export function LockScreen({
         } else {
           setErrorMsg("Unable to unlock. Please try again.");
         }
-        // Reset Turnstile token so the next try gets a fresh token
-        if (widgetIdRef.current && window.turnstile) {
-          setTurnstileToken("");
-          window.turnstile.reset(widgetIdRef.current);
-        }
         setTimeout(() => setStatus("idle"), 600);
       } finally {
         setBusy(false);
       }
     },
-    [busy, lockSeconds, turnstileToken, onUnlocked]
+    [busy, lockSeconds, onUnlocked]
   );
 
   return (
@@ -145,7 +62,7 @@ export function LockScreen({
       <button
         type="button"
         onClick={onToggleTheme}
-        className="absolute top-5 right-5 p-2.5 rounded-xl bg-zinc-200/70 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors"
+        className="absolute top-[calc(1.25rem+env(safe-area-inset-top))] right-5 p-2.5 rounded-xl bg-zinc-200/70 dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors"
         aria-label="Toggle theme"
       >
         {theme === "dark" ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
@@ -168,9 +85,6 @@ export function LockScreen({
           status={status}
           size={284}
         />
-
-        {/* Hidden / invisible Turnstile container */}
-        <div ref={turnstileRef} className="h-0 overflow-hidden" aria-hidden="true" />
 
         <div className="min-h-8 flex flex-col items-center justify-center text-center">
           {lockSeconds > 0 ? (

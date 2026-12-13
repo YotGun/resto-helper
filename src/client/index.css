@@ -19,10 +19,13 @@
 
 @layer base {
   html {
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     -webkit-tap-highlight-color: transparent;
     scrollbar-gutter: stable;
+    /* Pinch-zoom stays available; double-tap zoom (which delays taps) is off */
+    touch-action: manipulation;
   }
+
 
   button,
   [role="button"] {
@@ -44,4 +47,16 @@
 }
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* iOS zooms into any focused field under 16px; keep small phone inputs at 16px.
+   Unlayered on purpose so it wins over the text-xs / text-sm utilities. */
+@media (pointer: coarse) {
+  input.text-xs,
+  input.text-sm,
+  select.text-xs,
+  select.text-sm,
+  textarea.text-sm {
+    font-size: 16px;
+  }
 }

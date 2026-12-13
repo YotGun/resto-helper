@@ -49,7 +49,13 @@ app.use("/api/*", async (c, next) => {
   const cookie = readCookie(c.req.header("Cookie"), SESSION_COOKIE_NAME);
   const version = (await getSetting(c.env.DB, "session_version")) ?? "1";
   const secret = c.env.SESSION_SECRET;
-  const ok = secret ? await verifySessionToken(cookie, secret, version) : false;
+  if (!secret) {
+    return c.json(
+      { error: "Server is missing SESSION_SECRET. Set it with `wrangler secret put SESSION_SECRET`." },
+      500
+    );
+  }
+  const ok = await verifySessionToken(cookie, secret, version);
   if (!ok) {
     return c.json({ error: "Unauthorized" }, 401);
   }
@@ -86,6 +92,22 @@ app.route("/api/settings", settingsRoutes);
 
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 
+// Pages may only load the app's own scripts, styles, fonts and images
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self'",
+  "connect-src 'self' wss: ws:",
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+  "object-src 'none'",
+].join("; ");
+
 // Fallback to static assets (SPA) with security headers
 app.all("*", async (c) => {
   const assetResponse = await c.env.ASSETS.fetch(c.req.raw);
@@ -94,6 +116,9 @@ app.all("*", async (c) => {
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "no-referrer");
+  if ((headers.get("Content-Type") ?? "").includes("text/html")) {
+    headers.set("Content-Security-Policy", CONTENT_SECURITY_POLICY);
+  }
   return new Response(assetResponse.body, {
     status: assetResponse.status,
     statusText: assetResponse.statusText,

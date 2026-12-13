@@ -37,9 +37,6 @@
       "new_sqlite_classes": ["SyncHub"]
     }
   ],
-  "vars": {
-    "TURNSTILE_SITE_KEY": "0x4AAAAAAGmyWjEFikYhx02g"
-  },
   "observability": {
     "enabled": true,
     "logs": {

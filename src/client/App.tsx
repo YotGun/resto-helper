@@ -1,16 +1,29 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { api, setUnauthorizedHandler } from "./api";
 import { clearAppCache } from "./lib/cache";
 import { initBackNav, pushTabBack, resetBackNav } from "./lib/backNav";
 import type { AppSettings, AuthStatus, Employee } from "./types";
 import { useLiveSync, type SyncScope } from "./lib/useLiveSync";
+import { flushStockQueue, startStockQueue } from "./lib/stockQueue";
+import { canLeavePage, setNavigationGuard } from "./lib/navGuard";
+import { Toaster } from "./lib/toast";
+import { ConfirmHost } from "./lib/confirm";
 import { LockScreen } from "./components/LockScreen";
 import { Layout, type AppTab } from "./components/Layout";
 import { SchedulePage } from "./components/SchedulePage";
 import { TimeOffPage } from "./components/TimeOffPage";
 import { InventoryPage } from "./components/InventoryPage";
-import { DrinksPage } from "./components/DrinksPage";
 import { SettingsPage } from "./components/SettingsPage";
+
+const TAB_KEY = "tansen-last-tab";
+const TABS: AppTab[] = ["schedule", "timeoff", "inventory", "settings"];
+
+function readLastTab(): AppTab {
+  const saved = localStorage.getItem(TAB_KEY);
+  if (saved === "drinks") return "inventory";
+  return TABS.includes(saved as AppTab) ? (saved as AppTab) : "schedule";
+}
 
 export function App() {
   const [theme, setTheme] = useState<"dark" | "light">(() => {
@@ -19,9 +32,12 @@ export function App() {
   });
 
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [activeTab, setActiveTab] = useState<AppTab>("schedule");
+  const [activeTab, setActiveTab] = useState<AppTab>(readLastTab);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [settingsError, setSettingsError] = useState(false);
   const [scheduleSyncTick, setScheduleSyncTick] = useState(0);
   const [timeOffSyncTick, setTimeOffSyncTick] = useState(0);
   const [inventorySyncTick, setInventorySyncTick] = useState(0);
@@ -33,6 +49,10 @@ export function App() {
     localStorage.setItem("tansen-theme", theme);
   }, [theme]);
 
+  useEffect(() => {
+    localStorage.setItem(TAB_KEY, activeTab);
+  }, [activeTab]);
+
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
   const checkAuth = useCallback(async () => {
@@ -40,36 +60,64 @@ export function App() {
       const status = await api.getAuthStatus();
       setAuth(status);
     } catch {
-      setAuth({ authenticated: false, turnstileSiteKey: "", turnstileRequired: false });
+      setAuth({ authenticated: false });
     }
   }, []);
 
   useEffect(() => {
     initBackNav();
+    startStockQueue();
     setUnauthorizedHandler(() => {
       resetBackNav();
-      setAuth((prev) =>
-        prev ? { ...prev, authenticated: false } : { authenticated: false, turnstileSiteKey: "", turnstileRequired: false }
-      );
+      setNavigationGuard(null);
+      setAuth({ authenticated: false });
     });
     checkAuth();
   }, [checkAuth]);
 
   const loadEmployees = useCallback(async () => {
-    const res = await api.getEmployees();
-    setEmployees(res.employees);
+    try {
+      const res = await api.getEmployees();
+      setEmployees(res.employees);
+    } catch {
+      // Keeps the last list; the next sync or foreground retries
+    }
   }, []);
 
   const loadSettings = useCallback(async () => {
-    const res = await api.getSettings();
-    setSettings(res);
+    try {
+      const res = await api.getSettings();
+      setSettings(res);
+      setSettingsError(false);
+    } catch {
+      setSettingsError(true);
+    }
   }, []);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
     loadEmployees();
     loadSettings();
+    // Send any stock counts left over from a previous session or a lost connection
+    void flushStockQueue();
   }, [auth?.authenticated, loadEmployees, loadSettings]);
+
+  // If startup loading failed (weak signal), try again when the app comes back or goes online
+  useEffect(() => {
+    if (!auth?.authenticated || settings) return;
+    const retry = () => {
+      if (document.visibilityState === "visible") {
+        loadSettings();
+        loadEmployees();
+      }
+    };
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", retry);
+    return () => {
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", retry);
+    };
+  }, [auth?.authenticated, settings, loadSettings, loadEmployees]);
 
   const handleSyncEvent = useCallback(
     (scope: SyncScope) => {
@@ -96,22 +144,24 @@ export function App() {
     handleSyncEvent
   );
 
-  const handleSelectTab = useCallback(
-    (nextTab: AppTab) => {
-      setActiveTab((current) => {
-        if (current === nextTab) return current;
-        pushTabBack(() => setActiveTab(current));
-        return nextTab;
-      });
-    },
-    []
-  );
+  const handleSelectTab = useCallback(async (nextTab: AppTab) => {
+    const current = activeTabRef.current;
+    if (current === nextTab) return;
+    if (!(await canLeavePage())) return;
+    setNavigationGuard(null);
+    pushTabBack(() => setActiveTab(current));
+    setActiveTab(nextTab);
+  }, []);
 
   const handleLock = async () => {
+    if (!(await canLeavePage())) return;
+    setNavigationGuard(null);
     resetBackNav();
+    // Try to send unsaved stock counts before signing out
+    await flushStockQueue();
     clearAppCache();
     await api.logout().catch(() => {});
-    setAuth((prev) => (prev ? { ...prev, authenticated: false } : null));
+    setAuth({ authenticated: false });
   };
 
   if (auth === null) {
@@ -125,9 +175,7 @@ export function App() {
   if (!auth.authenticated) {
     return (
       <LockScreen
-        turnstileSiteKey={auth.turnstileSiteKey}
-        turnstileRequired={auth.turnstileRequired}
-        onUnlocked={() => setAuth((prev) => (prev ? { ...prev, authenticated: true } : prev))}
+        onUnlocked={() => setAuth({ authenticated: true })}
         theme={theme}
         onToggleTheme={toggleTheme}
       />
@@ -135,47 +183,65 @@ export function App() {
   }
 
   return (
-    <Layout
-      activeTab={activeTab}
-      onSelectTab={handleSelectTab}
-      theme={theme}
-      onToggleTheme={toggleTheme}
-      onLock={handleLock}
-      liveConnected={liveConnected}
-    >
-      {!settings ? (
-        <div className="py-20 flex justify-center">
-          <div className="w-8 h-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" />
-        </div>
-      ) : (
-        <>
-          {activeTab === "schedule" && (
-            <SchedulePage
-              employees={employees}
-              settings={settings}
-              syncTick={scheduleSyncTick}
-            />
-          )}
-          {activeTab === "timeoff" && (
-            <TimeOffPage employees={employees} syncTick={timeOffSyncTick} />
-          )}
-          {activeTab === "inventory" && (
-            <InventoryPage
-              syncTick={inventorySyncTick}
-              onGoToDrinks={() => handleSelectTab("drinks")}
-            />
-          )}
-          {activeTab === "drinks" && <DrinksPage syncTick={inventorySyncTick} />}
-          {activeTab === "settings" && (
-            <SettingsPage
-              employees={employees}
-              settings={settings}
-              onRefreshEmployees={loadEmployees}
-              onRefreshSettings={loadSettings}
-            />
-          )}
-        </>
-      )}
-    </Layout>
+    <>
+      <Layout
+        activeTab={activeTab}
+        onSelectTab={handleSelectTab}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onLock={handleLock}
+        liveConnected={liveConnected}
+      >
+        {!settings ? (
+          settingsError ? (
+            <div className="py-20 flex flex-col items-center gap-3 text-center">
+              <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                Couldn&apos;t load the app. Check your connection.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsError(false);
+                  loadSettings();
+                  loadEmployees();
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950"
+              >
+                <RefreshCw className="w-4 h-4" />
+                Retry
+              </button>
+            </div>
+          ) : (
+            <div className="py-20 flex justify-center">
+              <div className="w-8 h-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" />
+            </div>
+          )
+        ) : (
+          <>
+            {activeTab === "schedule" && (
+              <SchedulePage
+                employees={employees}
+                settings={settings}
+                syncTick={scheduleSyncTick}
+              />
+            )}
+            {activeTab === "timeoff" && (
+              <TimeOffPage employees={employees} syncTick={timeOffSyncTick} />
+            )}
+            {activeTab === "inventory" && <InventoryPage syncTick={inventorySyncTick} />}
+            {activeTab === "settings" && (
+              <SettingsPage
+                employees={employees}
+                settings={settings}
+                onRefreshEmployees={loadEmployees}
+                onRefreshSettings={loadSettings}
+              />
+            )}
+          </>
+        )}
+      </Layout>
+      <Toaster />
+      <ConfirmHost />
+    </>
   );
 }

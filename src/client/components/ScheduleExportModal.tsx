@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, Download, Share2, X } from "lucide-react";
+import { AlertTriangle, Check, Copy, Download, Share2, X } from "lucide-react";
 import type { RoleDefinition, SheetConfig, Shift } from "../types";
 import { formatWeekTitle } from "../lib/dates";
 import { ensureScheduleFontsLoaded, renderScheduleToCanvas } from "../lib/scheduleCanvas";
@@ -10,6 +10,8 @@ interface ScheduleExportModalProps {
   shifts: Shift[];
   roles: RoleDefinition[];
   sheetConfig: SheetConfig;
+  /** Shifts whose employee is booked off that day */
+  conflictCount?: number;
   onClose: () => void;
 }
 
@@ -18,12 +20,15 @@ export function ScheduleExportModal({
   shifts,
   roles,
   sheetConfig,
+  conflictCount = 0,
   onClose,
 }: ScheduleExportModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [fontsReady, setFontsReady] = useState(false);
   const [copied, setCopied] = useState(false);
   const [canShare, setCanShare] = useState(false);
+  // Phones send the image on (Messages, WhatsApp) far more often than they save it
+  const sharePrimary = canShare && window.matchMedia("(pointer: coarse)").matches;
 
   useEffect(() => {
     setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
@@ -74,8 +79,9 @@ export function ScheduleExportModal({
           files: [file],
         });
         return;
-      } catch {
-        // User cancelled or unsupported
+      } catch (err) {
+        // Closing the share sheet isn't a failure: don't download instead
+        if (err instanceof DOMException && err.name === "AbortError") return;
       }
     }
     handleDownload();
@@ -107,8 +113,14 @@ export function ScheduleExportModal({
       >
         <div className="flex items-center gap-2">
           <span className="font-bold text-sm sm:text-base">
-            Export Schedule — {formatWeekTitle(weekStart)}
+            Export / {formatWeekTitle(weekStart)}
           </span>
+          {conflictCount > 0 && (
+            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-red-500/25 text-red-200">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              {conflictCount} shift{conflictCount === 1 ? "" : "s"} with someone booked off
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2">
@@ -134,7 +146,7 @@ export function ScheduleExportModal({
             <button
               type="button"
               onClick={handleShare}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
+              className={sharePrimary ? "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950" : "inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-100"}
             >
               <Share2 className="w-4 h-4" />
               Share
@@ -144,7 +156,7 @@ export function ScheduleExportModal({
           <button
             type="button"
             onClick={handleDownload}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950"
+            className={sharePrimary ? "inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-100" : "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950"}
           >
             <Download className="w-4 h-4" />
             Download JPG

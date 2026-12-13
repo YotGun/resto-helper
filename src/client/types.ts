@@ -1,7 +1,5 @@
 export interface AuthStatus {
   authenticated: boolean;
-  turnstileSiteKey: string;
-  turnstileRequired: boolean;
 }
 
 export interface Employee {
@@ -34,9 +32,28 @@ export interface Shift {
   time_str: string;
 }
 
+export type RoleGroup = "server" | "busser" | "other";
+
 export interface RoleDefinition {
   code: string;
   label: string;
+  /** Which Week Summary column (and coverage rule) this role counts toward */
+  group?: RoleGroup;
+}
+
+/** Minimum staff per role group per section; 0 = no warning */
+export interface CoverageRules {
+  morning: { server: number; busser: number };
+  evening: { server: number; busser: number };
+}
+
+export interface AvailabilityRule {
+  id: number;
+  employee_id: number;
+  employee_name: string;
+  day_index: number; // 0=Mon .. 6=Sun
+  section: "all" | ShiftSection;
+  note: string;
 }
 
 export interface SheetConfig {
@@ -54,6 +71,7 @@ export interface AppSettings {
   sheetConfig: SheetConfig;
   roles: RoleDefinition[];
   timePresets: TimePresets;
+  coverage: CoverageRules;
 }
 
 export interface DrinkCategory {
@@ -72,7 +90,6 @@ export interface DrinkCatalogItem {
   name: string;
   sku: string;
   low_stock_threshold: number;
-  image_data: string;
   sort_order: number;
 }
 
@@ -95,8 +112,9 @@ export interface StockCountItem {
   name: string;
   sku: string;
   low_stock_threshold: number;
-  image_data: string;
   sort_order: number;
   quantity: number;
+  /** 1 once the drink has been touched in this count (so 0 can mean "counted as empty") */
+  counted: number;
   updated_at: string;
 }

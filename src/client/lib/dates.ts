@@ -126,11 +126,10 @@ export function getMonthCalendarDays(year: number, monthIndex: number): Array<{
       inCurrentMonth: dt.getMonth() === monthIndex,
     });
   }
-  // Trim trailing week if all 7 days belong to next month
-  if (days.slice(35).every((d) => !d.inCurrentMonth)) {
-    return days.slice(0, 35);
-  }
-  return days;
+  // Trim trailing weeks that belong entirely to next month
+  let end = days.length;
+  while (end > 28 && days.slice(end - 7, end).every((d) => !d.inCurrentMonth)) end -= 7;
+  return days.slice(0, end);
 }
 
 export function formatShortDate(iso: string): string {

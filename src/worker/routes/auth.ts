@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import {
   buildSessionCookie,
   checkLockout,
@@ -17,68 +17,81 @@ import { getSetting, setSetting } from "../seed";
 
 const authRoutes = new Hono<{ Bindings: Env }>();
 
-authRoutes.get("/status", async (c) => {
+const MISSING_SECRET = "Server is missing SESSION_SECRET. Set it with `wrangler secret put SESSION_SECRET`.";
+
+async function isAuthenticated(c: Context<{ Bindings: Env }>): Promise<boolean> {
+  const secret = c.env.SESSION_SECRET;
+  if (!secret) return false;
   const cookie = readCookie(c.req.header("Cookie"), SESSION_COOKIE_NAME);
   const version = (await getSetting(c.env.DB, "session_version")) ?? "1";
-  const secret = c.env.SESSION_SECRET;
-  const authenticated = secret ? await verifySessionToken(cookie, secret, version) : false;
+  return verifySessionToken(cookie, secret, version);
+}
 
-  return c.json({
-    authenticated,
-    turnstileSiteKey: "",
-    turnstileRequired: false,
-  });
-});
-
-authRoutes.post("/login", async (c) => {
+/** Checks a drawn pattern against the stored hash, applying the same lockout rules as login. */
+async function checkPatternWithLockout(
+  c: Context<{ Bindings: Env }>,
+  pattern: unknown
+): Promise<{ ok: true } | { ok: false; status: 400 | 401 | 429; error: string; retryAfterSeconds?: number }> {
   const ip = getClientIp(c.req.raw);
   const lockout = await checkLockout(c.env.DB, ip);
   if (lockout.locked) {
-    return c.json(
-      {
-        error: `Too many attempts. Try again in ${lockout.retryAfterSeconds}s.`,
-        retryAfterSeconds: lockout.retryAfterSeconds,
-      },
-      429
-    );
+    return {
+      ok: false,
+      status: 429,
+      error: `Too many attempts. Try again in ${lockout.retryAfterSeconds}s.`,
+      retryAfterSeconds: lockout.retryAfterSeconds,
+    };
   }
 
-  let body: { pattern?: unknown; turnstileToken?: string };
+  const normalized = normalizePattern(pattern);
+  if (!normalized) {
+    return { ok: false, status: 400, error: "Draw a pattern connecting at least 4 dots." };
+  }
+
+  const storedHash = await getSetting(c.env.DB, "pattern_hash");
+  const ok = storedHash ? await verifyPattern(normalized, storedHash) : false;
+  if (!ok) {
+    const result = await recordAuthFailure(c.env.DB, ip);
+    console.log(JSON.stringify({ event: "auth_failed", ip }));
+    return {
+      ok: false,
+      status: 401,
+      error:
+        result.retryAfterSeconds > 0
+          ? `Incorrect pattern. Locked for ${result.retryAfterSeconds}s.`
+          : "Incorrect pattern.",
+      retryAfterSeconds: result.retryAfterSeconds,
+    };
+  }
+
+  await clearAuthFailure(c.env.DB, ip);
+  return { ok: true };
+}
+
+authRoutes.get("/status", async (c) => {
+  return c.json({ authenticated: await isAuthenticated(c) });
+});
+
+authRoutes.post("/login", async (c) => {
+  if (!c.env.SESSION_SECRET) return c.json({ error: MISSING_SECRET }, 500);
+
+  let body: { pattern?: unknown };
   try {
     body = await c.req.json();
   } catch {
     return c.json({ error: "Invalid request body" }, 400);
   }
 
-  const normalized = normalizePattern(body.pattern);
-  if (!normalized) {
-    return c.json({ error: "Draw a pattern connecting at least 4 dots." }, 400);
+  const check = await checkPatternWithLockout(c, body.pattern);
+  if (!check.ok) {
+    return c.json({ error: check.error, retryAfterSeconds: check.retryAfterSeconds }, check.status);
   }
 
-  const storedHash = await getSetting(c.env.DB, "pattern_hash");
-  const ok = storedHash ? await verifyPattern(normalized, storedHash) : false;
-
-  if (!ok) {
-    const result = await recordAuthFailure(c.env.DB, ip);
-    console.log(JSON.stringify({ event: "auth_failed", ip }));
-    return c.json(
-      {
-        error:
-          result.retryAfterSeconds > 0
-            ? `Incorrect pattern. Locked for ${result.retryAfterSeconds}s.`
-            : "Incorrect pattern.",
-        retryAfterSeconds: result.retryAfterSeconds,
-      },
-      401
-    );
-  }
-
-  await clearAuthFailure(c.env.DB, ip);
   const version = (await getSetting(c.env.DB, "session_version")) ?? "1";
   const token = await createSessionToken(c.env.SESSION_SECRET, version);
 
   c.header("Set-Cookie", buildSessionCookie(token, c.req.url, false));
-  console.log(JSON.stringify({ event: "auth_success", ip }));
+  console.log(JSON.stringify({ event: "auth_success", ip: getClientIp(c.req.raw) }));
   return c.json({ ok: true });
 });
 
@@ -87,13 +100,32 @@ authRoutes.post("/logout", (c) => {
   return c.json({ ok: true });
 });
 
-authRoutes.post("/change-pattern", async (c) => {
-  const cookie = readCookie(c.req.header("Cookie"), SESSION_COOKIE_NAME);
-  const version = (await getSetting(c.env.DB, "session_version")) ?? "1";
-  const authenticated = await verifySessionToken(cookie, c.env.SESSION_SECRET, version);
-  if (!authenticated) {
-    return c.json({ error: "Unauthorized" }, 401);
+/** Step 1 of changing the pattern: confirm the current one before asking for a new one. */
+authRoutes.post("/verify-pattern", async (c) => {
+  if (!(await isAuthenticated(c))) return c.json({ error: "Unauthorized" }, 401);
+
+  let body: { pattern?: unknown };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid request body" }, 400);
   }
+
+  const check = await checkPatternWithLockout(c, body.pattern);
+  if (!check.ok) {
+    const error = check.status === 401 ? check.error.replace("Incorrect pattern", "Current pattern is incorrect") : check.error;
+    // 403 rather than 401 so the client doesn't treat it as a signed-out session
+    return c.json(
+      { error, retryAfterSeconds: check.retryAfterSeconds },
+      check.status === 401 ? 403 : check.status
+    );
+  }
+  return c.json({ ok: true });
+});
+
+authRoutes.post("/change-pattern", async (c) => {
+  if (!c.env.SESSION_SECRET) return c.json({ error: MISSING_SECRET }, 500);
+  if (!(await isAuthenticated(c))) return c.json({ error: "Unauthorized" }, 401);
 
   let body: { currentPattern?: unknown; newPattern?: unknown };
   try {
@@ -102,18 +134,23 @@ authRoutes.post("/change-pattern", async (c) => {
     return c.json({ error: "Invalid request body" }, 400);
   }
 
-  const currentNorm = normalizePattern(body.currentPattern);
   const newNorm = normalizePattern(body.newPattern);
-  if (!currentNorm || !newNorm) {
+  if (!newNorm) {
     return c.json({ error: "Patterns must connect at least 4 dots." }, 400);
   }
 
-  const storedHash = await getSetting(c.env.DB, "pattern_hash");
-  const ok = storedHash ? await verifyPattern(currentNorm, storedHash) : false;
-  if (!ok) {
-    return c.json({ error: "Current pattern is incorrect." }, 403);
+  const check = await checkPatternWithLockout(c, body.currentPattern);
+  if (!check.ok) {
+    return c.json(
+      {
+        error: check.status === 401 ? "Current pattern is incorrect." : check.error,
+        retryAfterSeconds: check.retryAfterSeconds,
+      },
+      check.status === 401 ? 403 : check.status
+    );
   }
 
+  const version = (await getSetting(c.env.DB, "session_version")) ?? "1";
   const newHash = await hashPattern(newNorm);
   const nextVersion = String(Number(version) + 1);
   await setSetting(c.env.DB, "pattern_hash", newHash);

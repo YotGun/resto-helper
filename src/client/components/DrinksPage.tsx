@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
-  ImagePlus,
   Pencil,
   Plus,
   Search,
@@ -12,9 +12,10 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../api";
 import type { DrinkCatalogItem, DrinkCategory } from "../types";
-import { compressDrinkImage } from "../lib/imageUtils";
 import { getCached, setCached } from "../lib/cache";
 import { useBackLayer } from "../lib/backNav";
+import { toast } from "../lib/toast";
+import { confirmDialog } from "../lib/confirm";
 
 const CATEGORY_COLORS = [
   "#dc2626", // Red
@@ -34,10 +35,15 @@ interface DrinkModalState {
   name: string;
   sku: string;
   low_stock_threshold: string;
-  image_data: string;
 }
 
-export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
+interface CategoryEditState {
+  id: number;
+  name: string;
+  color: string;
+}
+
+export function DrinksPage({ syncTick = 0, onBack }: { syncTick?: number; onBack: () => void }) {
   const initialDrinksCache = useMemo(
     () =>
       getCached<{ categories: DrinkCategory[]; drinks: DrinkCatalogItem[] }>("drinks-catalog"),
@@ -56,10 +62,11 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
   const [modal, setModal] = useState<DrinkModalState | null>(null);
   const [modalError, setModalError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [processingImg, setProcessingImg] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [catEdit, setCatEdit] = useState<CategoryEditState | null>(null);
+  const [catEditError, setCatEditError] = useState("");
 
   useBackLayer(Boolean(modal), () => setModal(null));
+  useBackLayer(Boolean(catEdit), () => setCatEdit(null));
 
   // Add category inline
   const [addingCat, setAddingCat] = useState(false);
@@ -85,6 +92,8 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
       setCategories(res.categories);
       setDrinks(res.drinks);
       setCached("drinks-catalog", { categories: res.categories, drinks: res.drinks });
+    } catch (err) {
+      if (!silent) toast.error(err, "Couldn't load the drink list.");
     } finally {
       if (!silent) setLoading(false);
     }
@@ -141,7 +150,6 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
       name: "",
       sku: "",
       low_stock_threshold: "0",
-      image_data: "",
     });
   };
 
@@ -154,24 +162,7 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
       name: drink.name,
       sku: drink.sku,
       low_stock_threshold: String(drink.low_stock_threshold),
-      image_data: drink.image_data,
     });
-  };
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    setModalError("");
-    setProcessingImg(true);
-    try {
-      const dataUrl = await compressDrinkImage(file, 256);
-      setModal((m) => (m ? { ...m, image_data: dataUrl } : null));
-    } catch {
-      setModalError("Could not load that image. Try another photo.");
-    } finally {
-      setProcessingImg(false);
-    }
   };
 
   const handleSave = async () => {
@@ -192,7 +183,6 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
           0,
           Math.round((Number(modal.low_stock_threshold) || 0) * 100) / 100
         ),
-        image_data: modal.image_data,
       };
       if (modal.mode === "create") {
         await api.createDrink(payload);
@@ -209,18 +199,21 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
   };
 
   const handleDelete = async (drink: DrinkCatalogItem) => {
-    if (
-      !window.confirm(
-        `Remove "${drink.name}" from the drink list? This also removes it from stock count sheets.`
-      )
-    ) {
-      return;
-    }
+    const ok = await confirmDialog({
+      title: `Remove "${drink.name}"?`,
+      message:
+        "It won't appear in new counts. Past counts keep it. Adding a drink with the same name brings it back.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
     setSaving(true);
     try {
       await api.deleteDrink(drink.id);
       setDrinks((prev) => prev.filter((d) => d.id !== drink.id));
       setModal(null);
+    } catch (err) {
+      toast.error(err, "Couldn't remove this drink.");
     } finally {
       setSaving(false);
     }
@@ -248,7 +241,12 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
             a.name.localeCompare(b.name)
         )
     );
-    await api.reorderDrinks(orderedIds);
+    try {
+      await api.reorderDrinks(orderedIds);
+    } catch (err) {
+      toast.error(err, "Couldn't save the new order.");
+      loadDrinks(true);
+    }
   };
 
   const handleCreateCategory = async (e: React.FormEvent) => {
@@ -267,16 +265,69 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
   };
 
   const handleDeleteCategory = async (cat: DrinkCategory) => {
-    if (
-      !window.confirm(
-        `Delete category "${cat.name}"? Drinks inside it will be kept under Uncategorized.`
-      )
-    ) {
+    const ok = await confirmDialog({
+      title: `Delete category "${cat.name}"?`,
+      message: "Drinks inside it are kept under Uncategorized.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteDrinkCategory(cat.id);
+      setSelectedCat("all");
+      setCatEdit(null);
+      await loadDrinks(true);
+    } catch (err) {
+      toast.error(err, "Couldn't delete this category.");
+    }
+  };
+
+  const handleSaveCategory = async () => {
+    if (!catEdit) return;
+    setCatEditError("");
+    const name = catEdit.name.trim().toUpperCase();
+    if (!name) {
+      setCatEditError("Name is required.");
       return;
     }
-    await api.deleteDrinkCategory(cat.id);
-    setSelectedCat("all");
-    await loadDrinks(true);
+    try {
+      await api.updateDrinkCategory(catEdit.id, { name, color: catEdit.color });
+      setCatEdit(null);
+      await loadDrinks(true);
+    } catch (err) {
+      setCatEditError(err instanceof ApiError ? err.message : "Couldn't save the category.");
+    }
+  };
+
+  const handleMoveCategory = async (catId: number, direction: -1 | 1) => {
+    const idx = categories.findIndex((c) => c.id === catId);
+    const target = idx + direction;
+    if (idx < 0 || target < 0 || target >= categories.length) return;
+    const reordered = [...categories];
+    [reordered[idx], reordered[target]] = [reordered[target], reordered[idx]];
+    const withOrder = reordered.map((c, i) => ({ ...c, sort_order: i }));
+    const orderMap = new Map(withOrder.map((c) => [c.id, c.sort_order]));
+    setCategories(withOrder);
+    setDrinks((prev) =>
+      prev
+        .map((d) =>
+          d.category_id !== null && orderMap.has(d.category_id)
+            ? { ...d, category_sort_order: orderMap.get(d.category_id)! }
+            : d
+        )
+        .sort(
+          (a, b) =>
+            a.category_sort_order - b.category_sort_order ||
+            a.sort_order - b.sort_order ||
+            a.name.localeCompare(b.name)
+        )
+    );
+    try {
+      await api.reorderDrinkCategories(withOrder.map((c) => c.id));
+    } catch (err) {
+      toast.error(err, "Couldn't save the category order.");
+      loadDrinks(true);
+    }
   };
 
   return (
@@ -284,7 +335,15 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
       {/* Header & Category Filters */}
       <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Stock
+            </button>
             <h2 className="text-lg font-bold flex items-center gap-2">
               <Wine className="w-5 h-5 text-amber-500" />
               Drink List ({drinks.length})
@@ -411,20 +470,47 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
         )}
         {catError && <p className="text-xs text-red-500">{catError}</p>}
 
-        {selectedCat !== "all" && (
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => {
-                const cat = categories.find((c) => c.id === selectedCat);
-                if (cat) handleDeleteCategory(cat);
-              }}
-              className="text-[11px] text-zinc-400 hover:text-red-500 transition-colors"
-            >
-              Delete &ldquo;{categories.find((c) => c.id === selectedCat)?.name}&rdquo; category
-            </button>
-          </div>
-        )}
+        {selectedCat !== "all" &&
+          (() => {
+            const cat = categories.find((c) => c.id === selectedCat);
+            if (!cat) return null;
+            const idx = categories.indexOf(cat);
+            return (
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleMoveCategory(cat.id, -1)}
+                  disabled={idx === 0}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100 dark:bg-zinc-800 disabled:opacity-35"
+                  aria-label={`Move ${cat.name} earlier`}
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                  Earlier
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleMoveCategory(cat.id, 1)}
+                  disabled={idx === categories.length - 1}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-100 dark:bg-zinc-800 disabled:opacity-35"
+                  aria-label={`Move ${cat.name} later`}
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                  Later
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCatEditError("");
+                    setCatEdit({ id: cat.id, name: cat.name, color: cat.color });
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 hover:text-amber-500"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Edit category
+                </button>
+              </div>
+            );
+          })()}
       </div>
 
       {/* Grouped Drink Sections */}
@@ -471,20 +557,8 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
                     <button
                       type="button"
                       onClick={() => openEdit(drink)}
-                      className="flex items-center gap-3 min-w-0 flex-1 text-left group"
+                      className="min-w-0 flex-1 text-left group"
                     >
-                      {drink.image_data ? (
-                        <img
-                          src={drink.image_data}
-                          alt={drink.name}
-                          className="w-12 h-12 rounded-xl object-cover shrink-0 border border-zinc-200 dark:border-zinc-800 bg-zinc-900"
-                        />
-                      ) : (
-                        <div className="w-12 h-12 rounded-xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-800 flex items-center justify-center text-zinc-400 shrink-0">
-                          <Wine className="w-5 h-5" />
-                        </div>
-                      )}
-
                       <div className="min-w-0 flex-1">
                         <div className="font-semibold text-sm leading-snug group-hover:text-amber-500 transition-colors">
                           {drink.name}
@@ -547,7 +621,7 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
           onClick={() => setModal(null)}
         >
           <div
-            className="w-full sm:max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-5 space-y-4 shadow-2xl"
+            className="w-full sm:max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -561,62 +635,6 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
               >
                 <X className="w-5 h-5" />
               </button>
-            </div>
-
-            {/* Image uploader */}
-            <div className="flex items-center gap-4">
-              {modal.image_data ? (
-                <img
-                  src={modal.image_data}
-                  alt="Preview"
-                  className="w-20 h-20 rounded-2xl object-cover border border-zinc-200 dark:border-zinc-700 bg-zinc-900 shrink-0"
-                />
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-20 h-20 rounded-2xl border-2 border-dashed border-zinc-300 dark:border-zinc-700 hover:border-amber-500 flex flex-col items-center justify-center gap-1 text-zinc-400 hover:text-amber-500 transition-colors shrink-0"
-                >
-                  <ImagePlus className="w-6 h-6" />
-                  <span className="text-[10px] font-medium">Photo</span>
-                </button>
-              )}
-
-              <div className="flex-1 space-y-1.5">
-                <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
-                  Drink Photo (Optional)
-                </div>
-                <div className="flex items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    disabled={processingImg}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700"
-                  >
-                    {processingImg
-                      ? "Processing..."
-                      : modal.image_data
-                        ? "Change Photo"
-                        : "Upload Photo"}
-                  </button>
-                  {modal.image_data && (
-                    <button
-                      type="button"
-                      onClick={() => setModal((m) => (m ? { ...m, image_data: "" } : null))}
-                      className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-red-500 hover:bg-red-500/10"
-                    >
-                      Remove
-                    </button>
-                  )}
-                </div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleFileChange}
-                  className="hidden"
-                />
-              </div>
             </div>
 
             <div className="space-y-3">
@@ -676,7 +694,8 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
                   value={modal.name}
                   onChange={(e) => setModal((m) => (m ? { ...m, name: e.target.value } : null))}
                   placeholder="e.g. Bombay Sapphire London Dry Gin"
-                  autoFocus
+                  // Only open the keyboard straight away when adding; editing is often just the minimum
+                  autoFocus={modal.mode === "create"}
                   className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
               </div>
@@ -733,7 +752,7 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
                   className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-red-600 dark:text-red-400 bg-red-500/10 hover:bg-red-500/20"
                 >
                   <Trash2 className="w-4 h-4" />
-                  Delete
+                  Remove
                 </button>
               ) : (
                 <div />
@@ -750,7 +769,7 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
                 <button
                   type="button"
                   onClick={handleSave}
-                  disabled={saving || processingImg}
+                  disabled={saving}
                   className="px-5 py-2.5 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950 disabled:opacity-50"
                 >
                   {saving ? "Saving..." : "Save"}
@@ -758,6 +777,89 @@ export function DrinksPage({ syncTick = 0 }: { syncTick?: number }) {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Edit Category Sheet */}
+      {catEdit && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setCatEdit(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSaveCategory();
+            }}
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold">Edit Category</h3>
+              <button
+                type="button"
+                onClick={() => setCatEdit(null)}
+                className="p-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wide text-zinc-500 mb-1">
+                Name
+              </label>
+              <input
+                type="text"
+                value={catEdit.name}
+                onChange={(e) => setCatEdit((c) => (c ? { ...c, name: e.target.value } : null))}
+                className="w-full px-3.5 py-2.5 rounded-xl text-sm uppercase bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wide text-zinc-500 mb-1.5">
+                Colour
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                {CATEGORY_COLORS.map((col) => (
+                  <button
+                    key={col}
+                    type="button"
+                    onClick={() => setCatEdit((c) => (c ? { ...c, color: col } : null))}
+                    className={`w-8 h-8 rounded-full transition-transform ${
+                      catEdit.color === col ? "scale-110 ring-2 ring-offset-2 ring-amber-500 ring-offset-white dark:ring-offset-zinc-900" : ""
+                    }`}
+                    style={{ backgroundColor: col }}
+                    aria-label={`Colour ${col}`}
+                  />
+                ))}
+              </div>
+            </div>
+            {catEditError && (
+              <div className="px-3 py-2 rounded-xl bg-red-500/15 text-red-600 dark:text-red-400 text-xs font-medium">
+                {catEditError}
+              </div>
+            )}
+            <div className="flex items-center justify-between pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const cat = categories.find((c) => c.id === catEdit.id);
+                  if (cat) handleDeleteCategory(cat);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-red-600 dark:text-red-400 bg-red-500/10 hover:bg-red-500/20"
+              >
+                <Trash2 className="w-4 h-4" />
+                Delete
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2.5 rounded-xl text-sm font-bold bg-amber-500 hover:bg-amber-400 text-zinc-950"
+              >
+                Save
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   AuthStatus,
+  AvailabilityRule,
   DrinkCatalogItem,
   DrinkCategory,
   Employee,
@@ -10,6 +11,20 @@ import type {
   StockSession,
   TimeOffEntry,
 } from "./types";
+
+export type ShiftSnapshot = Pick<
+  Shift,
+  "day_index" | "section" | "slot_order" | "employee_id" | "custom_label" | "role_code" | "time_str"
+>;
+
+export interface ShiftConflict {
+  id: number;
+  week_start: string;
+  day_index: number;
+  section: ShiftSection;
+  time_str: string;
+  date: string;
+}
 
 // Unique per-tab client ID so live-sync ignores self-echoes while other devices update immediately
 export const CLIENT_ID =
@@ -65,10 +80,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   // Auth
   getAuthStatus: () => request<AuthStatus>("/api/auth/status"),
-  login: (pattern: number[], turnstileToken?: string) =>
+  login: (pattern: number[]) =>
     request<{ ok: boolean }>("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ pattern, turnstileToken }),
+      body: JSON.stringify({ pattern }),
+    }),
+  verifyPattern: (pattern: number[]) =>
+    request<{ ok: boolean }>("/api/auth/verify-pattern", {
+      method: "POST",
+      body: JSON.stringify({ pattern }),
     }),
   logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   changePattern: (currentPattern: number[], newPattern: number[]) =>
@@ -78,16 +98,13 @@ export const api = {
     }),
 
   // Employees
-  getEmployees: (includeInactive = false) =>
-    request<{ employees: Employee[] }>(
-      `/api/employees${includeInactive ? "?includeInactive=1" : ""}`
-    ),
+  getEmployees: () => request<{ employees: Employee[] }>("/api/employees"),
   createEmployee: (name: string) =>
     request<{ employee: Employee }>("/api/employees", {
       method: "POST",
       body: JSON.stringify({ name }),
     }),
-  updateEmployee: (id: number, patch: { name?: string; active?: boolean }) =>
+  updateEmployee: (id: number, patch: { name: string }) =>
     request<{ employee: Employee }>(`/api/employees/${id}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -101,7 +118,12 @@ export const api = {
     return request<{ timeOff: TimeOffEntry[] }>(`/api/time-off${q}`);
   },
   addTimeOff: (employee_id: number, dates: string[], note = "") =>
-    request<{ ok: boolean; count: number }>("/api/time-off", {
+    request<{
+      ok: boolean;
+      count: number;
+      entries: Array<{ id: number; employee_id: number; date: string; note: string }>;
+      conflicts: ShiftConflict[];
+    }>("/api/time-off", {
       method: "POST",
       body: JSON.stringify({ employee_id, dates, note }),
     }),
@@ -112,6 +134,15 @@ export const api = {
     }),
   deleteTimeOff: (id: number) =>
     request<{ ok: boolean }>(`/api/time-off/${id}`, { method: "DELETE" }),
+  getAvailability: () => request<{ rules: AvailabilityRule[] }>("/api/time-off/availability"),
+  saveAvailability: (
+    employeeId: number,
+    rules: Array<Pick<AvailabilityRule, "day_index" | "section" | "note">>
+  ) =>
+    request<{ ok: boolean }>(`/api/time-off/availability/${employeeId}`, {
+      method: "PUT",
+      body: JSON.stringify({ rules }),
+    }),
 
   // Schedules
   getSchedule: (weekStart: string) =>
@@ -120,6 +151,7 @@ export const api = {
       weekEnd: string;
       shifts: Shift[];
       timeOff: TimeOffEntry[];
+      availability: AvailabilityRule[];
     }>(`/api/schedules/${weekStart}`),
   createShift: (
     weekStart: string,
@@ -169,6 +201,18 @@ export const api = {
     }),
   clearWeek: (weekStart: string) =>
     request<{ ok: boolean }>(`/api/schedules/${weekStart}`, { method: "DELETE" }),
+  /** Puts shifts back without touching the rest of the week (Undo) */
+  restoreShifts: (weekStart: string, shifts: ShiftSnapshot[]) =>
+    request<{ ok: boolean }>(`/api/schedules/${weekStart}/shifts/restore`, {
+      method: "POST",
+      body: JSON.stringify({ shifts }),
+    }),
+  /** Replaces the whole week (Undo for Copy week) */
+  replaceWeek: (weekStart: string, shifts: ShiftSnapshot[]) =>
+    request<{ ok: boolean }>(`/api/schedules/${weekStart}/shifts`, {
+      method: "PUT",
+      body: JSON.stringify({ shifts }),
+    }),
 
   // Drink Categories & Catalog
   getDrinks: () =>
@@ -183,6 +227,11 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
+  reorderDrinkCategories: (orderedIds: number[]) =>
+    request<{ ok: boolean }>("/api/inventory/categories/reorder", {
+      method: "POST",
+      body: JSON.stringify({ orderedIds }),
+    }),
   deleteDrinkCategory: (id: number) =>
     request<{ ok: boolean }>(`/api/inventory/categories/${id}`, { method: "DELETE" }),
   createDrink: (payload: {
@@ -190,7 +239,6 @@ export const api = {
     name: string;
     sku: string;
     low_stock_threshold: number;
-    image_data?: string;
   }) =>
     request<{ drink: DrinkCatalogItem }>("/api/inventory/drinks", {
       method: "POST",
@@ -203,7 +251,6 @@ export const api = {
       name: string;
       sku: string;
       low_stock_threshold: number;
-      image_data: string;
     }>
   ) =>
     request<{ drink: DrinkCatalogItem }>(`/api/inventory/drinks/${id}`, {
@@ -231,10 +278,16 @@ export const api = {
     request<{ session: StockSession; categories: DrinkCategory[]; items: StockCountItem[] }>(
       `/api/inventory/sessions/${id}`
     ),
-  saveStockCounts: (sessionId: number, counts: Array<{ drink_id: number; quantity: number }>) =>
+  saveStockCounts: (
+    sessionId: number,
+    counts: Array<{ drink_id: number; quantity: number }>,
+    opts: { keepalive?: boolean } = {}
+  ) =>
     request<{ ok: boolean; saved: number }>(`/api/inventory/sessions/${sessionId}/counts`, {
       method: "PUT",
       body: JSON.stringify({ counts }),
+      // keepalive lets the save finish after the app is closed or backgrounded
+      keepalive: opts.keepalive,
     }),
 
   // Settings
