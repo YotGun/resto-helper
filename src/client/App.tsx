@@ -9,6 +9,7 @@ import { flushStockQueue, startStockQueue } from "./lib/stockQueue";
 import { canLeavePage, setNavigationGuard } from "./lib/navGuard";
 import { Toaster } from "./lib/toast";
 import { ConfirmHost } from "./lib/confirm";
+import { UpdateBanner } from "./lib/appUpdate";
 import { LockScreen } from "./components/LockScreen";
 import { Layout, type AppTab } from "./components/Layout";
 import { SchedulePage } from "./components/SchedulePage";
@@ -174,11 +175,14 @@ export function App() {
 
   if (!auth.authenticated) {
     return (
-      <LockScreen
-        onUnlocked={() => setAuth({ authenticated: true })}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-      />
+      <>
+        <LockScreen
+          onUnlocked={() => setAuth({ authenticated: true })}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+        />
+        <UpdateBanner />
+      </>
     );
   }
 
@@ -242,6 +246,7 @@ export function App() {
       </Layout>
       <Toaster />
       <ConfirmHost />
+      <UpdateBanner />
     </>
   );
 }

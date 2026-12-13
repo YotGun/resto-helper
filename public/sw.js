@@ -2,9 +2,9 @@
 // - Pages: network first, falling back to the cached app shell when offline.
 // - /assets/* (file names include a content hash): cache first, kept forever.
 // - Other static files (icons, fonts, manifest): served from cache, refreshed in the background.
-// - /api/* and WebSockets are never cached, so data is always live.
+// - /api/*, WebSockets and /version.json are never cached, so data and update checks are always live.
 
-const CACHE = "tansen-shell-v2";
+const CACHE = "tansen-shell-v3";
 const SHELL = ["/", "/theme-init.js", "/manifest.webmanifest", "/icon.svg", "/icon-192.png"];
 
 async function precacheShell() {
@@ -39,6 +39,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
+  if (url.pathname === "/version.json") return;
 
   if (req.mode === "navigate") {
     event.respondWith(

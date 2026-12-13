@@ -26,6 +26,50 @@ const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Satu
 
 type DayRule = "none" | AvailabilityRule["section"];
 
+/** Back-to-back days one person booked off with the same reason */
+interface OffRange {
+  start: string;
+  end: string;
+  entries: TimeOffEntry[];
+}
+
+interface OffGroup {
+  employeeId: number;
+  name: string;
+  days: number;
+  ranges: OffRange[];
+}
+
+function rangeLabel(r: OffRange): string {
+  if (r.start === r.end) return formatShortDate(r.start);
+  const endDay = Number(r.end.slice(8));
+  return r.start.slice(0, 7) === r.end.slice(0, 7)
+    ? `${formatShortDate(r.start)}–${endDay}`
+    : `${formatShortDate(r.start)}–${formatShortDate(r.end)}`;
+}
+
+/** One row per person, with consecutive days merged into ranges */
+function groupByEmployee(entries: TimeOffEntry[]): OffGroup[] {
+  const groups = new Map<number, OffGroup>();
+  const sorted = [...entries].sort((a, b) => a.date.localeCompare(b.date));
+  for (const e of sorted) {
+    let g = groups.get(e.employee_id);
+    if (!g) {
+      g = { employeeId: e.employee_id, name: e.employee_name, days: 0, ranges: [] };
+      groups.set(e.employee_id, g);
+    }
+    g.days++;
+    const last = g.ranges[g.ranges.length - 1];
+    if (last && addDaysIso(last.end, 1) === e.date) {
+      last.end = e.date;
+      last.entries.push(e);
+    } else {
+      g.ranges.push({ start: e.date, end: e.date, entries: [e] });
+    }
+  }
+  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 let tempId = -1;
 
 export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
@@ -35,7 +79,6 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
   const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth());
   const [selectedEmpId, setSelectedEmpId] = useState<number | "all">("all");
-  const [note, setNote] = useState("");
   const [rangeStart, setRangeStart] = useState<string | null>(null);
   const [rangeMode, setRangeMode] = useState(false);
   const [entries, setEntries] = useState<TimeOffEntry[]>(() => {
@@ -44,6 +87,9 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
     return getCached<TimeOffEntry[]>(`timeoff:${days[0].iso}:${days[days.length - 1].iso}`) ?? [];
   });
   const [loading, setLoading] = useState(() => entries.length === 0);
+  // Undo callbacks run after later renders, so they must read the current list, not a stale copy
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
   const [rangeSaving, setRangeSaving] = useState(false);
   const [focusedDate, setFocusedDate] = useState<string | null>(null);
 
@@ -163,8 +209,6 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
     setSelectedEmpId(id);
     setRangeStart(null);
     setFocusedDate(null);
-    // A reason typed for one person shouldn't carry over to the next
-    setNote("");
   };
 
   /** After booking someone off, offer to take them off shifts they already have those days */
@@ -192,7 +236,9 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
   };
 
   const bookOff = async (employee: Employee, dates: string[], reason: string) => {
-    const existing = new Set(entries.filter((e) => e.employee_id === employee.id).map((e) => e.date));
+    const existing = new Set(
+      entriesRef.current.filter((e) => e.employee_id === employee.id).map((e) => e.date)
+    );
     const newDates = dates.filter((d) => !existing.has(d));
     if (newDates.length === 0) return;
     const temps: TimeOffEntry[] = newDates.map((date) => ({
@@ -237,6 +283,30 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
     }
   };
 
+  const removeRange = async (range: OffRange) => {
+    const saved = range.entries.filter((e) => e.id >= 0); // skip ones still saving
+    if (saved.length === 0) return;
+    if (saved.length === 1) return removeEntry(saved[0]);
+    const first = saved[0];
+    const ids = new Set(saved.map((e) => e.id));
+    const dates = saved.map((e) => e.date);
+    setEntries((prev) => prev.filter((e) => !ids.has(e.id)));
+    try {
+      await api.removeTimeOffDates(first.employee_id, dates);
+      toast.undo(`${first.employee_name} available ${rangeLabel(range)}.`, async () => {
+        const emp = employees.find((e) => e.id === first.employee_id);
+        if (!emp) return;
+        // Older bookings may carry a reason; put each one back as it was
+        const byNote = new Map<string, string[]>();
+        for (const e of saved) byNote.set(e.note, [...(byNote.get(e.note) ?? []), e.date]);
+        for (const [n, ds] of byNote) await bookOff(emp, ds, n);
+      });
+    } catch (err) {
+      setEntries((prev) => [...prev, ...saved]);
+      toast.error(err, "Couldn't remove the booked-off days.");
+    }
+  };
+
   const handleDayClick = async (iso: string) => {
     if (!selectedEmployee) {
       setFocusedDate(iso);
@@ -262,7 +332,7 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
       setRangeStart(null);
       setRangeSaving(true);
       try {
-        await bookOff(selectedEmployee, dates, note.trim());
+        await bookOff(selectedEmployee, dates, "");
       } finally {
         setRangeSaving(false);
       }
@@ -272,7 +342,7 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
     // Single tap toggles the selected employee (optimistic)
     const existing = (entriesByDate.get(iso) ?? []).find((e) => e.employee_id === selectedEmployee.id);
     if (existing) await removeEntry(existing);
-    else await bookOff(selectedEmployee, [iso], note.trim());
+    else await bookOff(selectedEmployee, [iso], "");
   };
 
   const focusedEntries = focusedDate ? (entriesByDate.get(focusedDate) ?? []) : [];
@@ -285,6 +355,7 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
         .sort((a, b) => a.date.localeCompare(b.date) || a.employee_name.localeCompare(b.employee_name)),
     [entries, monthPrefix]
   );
+  const monthGroups = useMemo(() => groupByEmployee(monthEntries), [monthEntries]);
   const selectedRules = selectedEmployee ? rules.filter((r) => r.employee_id === selectedEmployee.id) : [];
 
   return (
@@ -366,21 +437,10 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
           })}
         </div>
 
-        {selectedEmployee && (
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
-            <input
-              type="text"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder={`Optional reason for ${selectedEmployee.name} (e.g. Vacation, Exam)`}
-              className="flex-1 px-3 py-2 rounded-xl text-sm bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-            />
-            {rangeStart && (
-              <span className="text-xs font-medium text-amber-500 px-2">
-                Start: {formatShortDate(rangeStart)}, now tap the end date
-              </span>
-            )}
-          </div>
+        {selectedEmployee && rangeStart && (
+          <p className="text-xs font-medium text-amber-500">
+            Start: {formatShortDate(rangeStart)}, now tap the end date
+          </p>
         )}
       </div>
 
@@ -493,32 +553,57 @@ export function TimeOffPage({ employees, syncTick = 0 }: TimeOffPageProps) {
       {/* This month's list (only days inside the month, not the grid's spill-over) */}
       {!loading && monthEntries.length > 0 && (
         <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-4 space-y-2.5">
-          <h3 className="text-sm font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wide">
-            Booked Off in {formatMonthTitle(year, month)} ({monthEntries.length})
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {monthEntries.map((entry) => (
-              <div
-                key={entry.id}
-                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold truncate">
-                    {entry.employee_name}
-                    <span className="ml-2 text-xs font-normal text-amber-600 dark:text-amber-400">
-                      {formatShortDate(entry.date)}
-                    </span>
-                  </div>
-                  {entry.note && <div className="text-xs text-zinc-500 truncate">{entry.note}</div>}
-                </div>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+            <h3 className="text-sm font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wide">
+              Booked Off in {formatMonthTitle(year, month)}
+            </h3>
+            <span className="text-xs text-zinc-500">
+              {monthGroups.length} {monthGroups.length === 1 ? "person" : "people"} / {monthEntries.length}{" "}
+              {monthEntries.length === 1 ? "day" : "days"}
+            </span>
+          </div>
+          <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+            {monthGroups.map((group) => (
+              <div key={group.employeeId} className="flex items-start gap-3 py-2.5 first:pt-1 last:pb-0">
                 <button
                   type="button"
-                  onClick={() => removeEntry(entry)}
-                  className="p-2 rounded-lg text-zinc-400 hover:text-red-500 hover:bg-red-500/10 shrink-0"
-                  aria-label={`Remove ${entry.employee_name} on ${formatShortDate(entry.date)}`}
+                  onClick={() => selectEmployee(group.employeeId)}
+                  className="w-24 sm:w-32 shrink-0 text-left pt-1"
+                  title={`Show ${group.name} on the calendar`}
                 >
-                  <Trash2 className="w-4 h-4" />
+                  <div
+                    className={`text-sm font-semibold truncate ${
+                      selectedEmpId === group.employeeId ? "text-red-600 dark:text-red-400" : ""
+                    }`}
+                  >
+                    {group.name}
+                  </div>
+                  <div className="text-xs text-zinc-500">
+                    {group.days} {group.days === 1 ? "day" : "days"}
+                  </div>
                 </button>
+                <div className="flex-1 min-w-0 flex flex-wrap gap-1.5">
+                  {group.ranges.map((range) => (
+                    <span
+                      key={range.start}
+                      className={`inline-flex items-center max-w-full rounded-lg bg-red-500/10 border border-red-500/20 text-xs pl-2 ${
+                        range.entries.some((e) => e.id < 0) ? "opacity-60" : ""
+                      }`}
+                    >
+                      <span className="font-semibold text-red-700 dark:text-red-300 whitespace-nowrap py-1">
+                        {rangeLabel(range)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeRange(range)}
+                        className="ml-0.5 p-1.5 rounded-md text-zinc-400 hover:text-red-500 hover:bg-red-500/10 shrink-0"
+                        aria-label={`Remove ${group.name} ${rangeLabel(range)}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
               </div>
             ))}
           </div>
