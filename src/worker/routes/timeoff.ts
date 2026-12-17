@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { getSessionRole } from "./auth";
 
 const timeOffRoutes = new Hono<{ Bindings: Env }>();
 
@@ -96,7 +97,8 @@ timeOffRoutes.post("/", async (c) => {
     )
       .bind(employeeId, ...dates)
       .all(),
-    findShiftConflicts(c.env.DB, employeeId, dates),
+    // Staff sessions can't see the schedule, so don't tell them about scheduled shifts
+    (await getSessionRole(c)) === "full" ? findShiftConflicts(c.env.DB, employeeId, dates) : Promise.resolve([]),
   ]);
 
   return c.json({ ok: true, count: dates.length, entries: inserted.results ?? [], conflicts }, 201);

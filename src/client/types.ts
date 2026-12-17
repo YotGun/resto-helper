@@ -1,5 +1,9 @@
+/** "full" unlocks everything; "staff" only Booked Off and Stock */
+export type SessionRole = "full" | "staff";
+
 export interface AuthStatus {
   authenticated: boolean;
+  role?: SessionRole;
 }
 
 export interface Employee {

@@ -10,6 +10,8 @@ import {
   readCookie,
   recordAuthFailure,
   SESSION_COOKIE_NAME,
+  STAFF_PATTERN_HASH,
+  type SessionRole,
   verifyPattern,
   verifySessionToken,
 } from "../auth";
@@ -19,19 +21,28 @@ const authRoutes = new Hono<{ Bindings: Env }>();
 
 const MISSING_SECRET = "Server is missing SESSION_SECRET. Set it with `wrangler secret put SESSION_SECRET`.";
 
-async function isAuthenticated(c: Context<{ Bindings: Env }>): Promise<boolean> {
+export async function getSessionRole(c: Context<{ Bindings: Env }>): Promise<SessionRole | null> {
   const secret = c.env.SESSION_SECRET;
-  if (!secret) return false;
+  if (!secret) return null;
   const cookie = readCookie(c.req.header("Cookie"), SESSION_COOKIE_NAME);
   const version = (await getSetting(c.env.DB, "session_version")) ?? "1";
   return verifySessionToken(cookie, secret, version);
 }
 
-/** Checks a drawn pattern against the stored hash, applying the same lockout rules as login. */
+/** Only full sessions may view or change the unlock pattern. */
+async function isFullSession(c: Context<{ Bindings: Env }>): Promise<boolean> {
+  return (await getSessionRole(c)) === "full";
+}
+
+/**
+ * Checks a drawn pattern against the stored hash, applying the same lockout rules as login.
+ * With allowStaff, the staff pattern is also accepted and gives a staff role.
+ */
 async function checkPatternWithLockout(
   c: Context<{ Bindings: Env }>,
-  pattern: unknown
-): Promise<{ ok: true } | { ok: false; status: 400 | 401 | 429; error: string; retryAfterSeconds?: number }> {
+  pattern: unknown,
+  allowStaff = false
+): Promise<{ ok: true; role: SessionRole } | { ok: false; status: 400 | 401 | 429; error: string; retryAfterSeconds?: number }> {
   const ip = getClientIp(c.req.raw);
   const lockout = await checkLockout(c.env.DB, ip);
   if (lockout.locked) {
@@ -49,8 +60,13 @@ async function checkPatternWithLockout(
   }
 
   const storedHash = await getSetting(c.env.DB, "pattern_hash");
-  const ok = storedHash ? await verifyPattern(normalized, storedHash) : false;
-  if (!ok) {
+  let role: SessionRole | null = null;
+  if (storedHash && (await verifyPattern(normalized, storedHash))) {
+    role = "full";
+  } else if (allowStaff && (await verifyPattern(normalized, STAFF_PATTERN_HASH))) {
+    role = "staff";
+  }
+  if (!role) {
     const result = await recordAuthFailure(c.env.DB, ip);
     console.log(JSON.stringify({ event: "auth_failed", ip }));
     return {
@@ -65,11 +81,12 @@ async function checkPatternWithLockout(
   }
 
   await clearAuthFailure(c.env.DB, ip);
-  return { ok: true };
+  return { ok: true, role };
 }
 
 authRoutes.get("/status", async (c) => {
-  return c.json({ authenticated: await isAuthenticated(c) });
+  const role = await getSessionRole(c);
+  return c.json(role ? { authenticated: true, role } : { authenticated: false });
 });
 
 authRoutes.post("/login", async (c) => {
@@ -82,17 +99,17 @@ authRoutes.post("/login", async (c) => {
     return c.json({ error: "Invalid request body" }, 400);
   }
 
-  const check = await checkPatternWithLockout(c, body.pattern);
+  const check = await checkPatternWithLockout(c, body.pattern, true);
   if (!check.ok) {
     return c.json({ error: check.error, retryAfterSeconds: check.retryAfterSeconds }, check.status);
   }
 
   const version = (await getSetting(c.env.DB, "session_version")) ?? "1";
-  const token = await createSessionToken(c.env.SESSION_SECRET, version);
+  const token = await createSessionToken(c.env.SESSION_SECRET, version, check.role);
 
   c.header("Set-Cookie", buildSessionCookie(token, c.req.url, false));
-  console.log(JSON.stringify({ event: "auth_success", ip: getClientIp(c.req.raw) }));
-  return c.json({ ok: true });
+  console.log(JSON.stringify({ event: "auth_success", ip: getClientIp(c.req.raw), role: check.role }));
+  return c.json({ ok: true, role: check.role });
 });
 
 authRoutes.post("/logout", (c) => {
@@ -102,7 +119,7 @@ authRoutes.post("/logout", (c) => {
 
 /** Step 1 of changing the pattern: confirm the current one before asking for a new one. */
 authRoutes.post("/verify-pattern", async (c) => {
-  if (!(await isAuthenticated(c))) return c.json({ error: "Unauthorized" }, 401);
+  if (!(await isFullSession(c))) return c.json({ error: "Unauthorized" }, 401);
 
   let body: { pattern?: unknown };
   try {
@@ -125,7 +142,7 @@ authRoutes.post("/verify-pattern", async (c) => {
 
 authRoutes.post("/change-pattern", async (c) => {
   if (!c.env.SESSION_SECRET) return c.json({ error: MISSING_SECRET }, 500);
-  if (!(await isAuthenticated(c))) return c.json({ error: "Unauthorized" }, 401);
+  if (!(await isFullSession(c))) return c.json({ error: "Unauthorized" }, 401);
 
   let body: { currentPattern?: unknown; newPattern?: unknown };
   try {
@@ -137,6 +154,9 @@ authRoutes.post("/change-pattern", async (c) => {
   const newNorm = normalizePattern(body.newPattern);
   if (!newNorm) {
     return c.json({ error: "Patterns must connect at least 4 dots." }, 400);
+  }
+  if (await verifyPattern(newNorm, STAFF_PATTERN_HASH)) {
+    return c.json({ error: "That pattern is reserved for staff access. Choose a different one." }, 400);
   }
 
   const check = await checkPatternWithLockout(c, body.currentPattern);

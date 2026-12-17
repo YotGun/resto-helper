@@ -19,6 +19,8 @@ import { SettingsPage } from "./components/SettingsPage";
 
 const TAB_KEY = "tansen-last-tab";
 const TABS: AppTab[] = ["schedule", "timeoff", "inventory", "settings"];
+/** Staff pattern: Booked Off and Stock (with the drinks list) only */
+const STAFF_TABS: AppTab[] = ["timeoff", "inventory"];
 
 function readLastTab(): AppTab {
   const saved = localStorage.getItem(TAB_KEY);
@@ -145,6 +147,13 @@ export function App() {
     handleSyncEvent
   );
 
+  const allowedTabs = auth?.role === "staff" ? STAFF_TABS : TABS;
+  // A staff session never lands on (or keeps) a tab it isn't allowed to see
+  const visibleTab: AppTab = allowedTabs.includes(activeTab) ? activeTab : allowedTabs[0];
+  useEffect(() => {
+    if (visibleTab !== activeTab) setActiveTab(visibleTab);
+  }, [visibleTab, activeTab]);
+
   const handleSelectTab = useCallback(async (nextTab: AppTab) => {
     const current = activeTabRef.current;
     if (current === nextTab) return;
@@ -177,7 +186,7 @@ export function App() {
     return (
       <>
         <LockScreen
-          onUnlocked={() => setAuth({ authenticated: true })}
+          onUnlocked={(role) => setAuth({ authenticated: true, role })}
           theme={theme}
           onToggleTheme={toggleTheme}
         />
@@ -189,8 +198,9 @@ export function App() {
   return (
     <>
       <Layout
-        activeTab={activeTab}
+        activeTab={visibleTab}
         onSelectTab={handleSelectTab}
+        tabs={allowedTabs}
         theme={theme}
         onToggleTheme={toggleTheme}
         onLock={handleLock}
@@ -222,18 +232,18 @@ export function App() {
           )
         ) : (
           <>
-            {activeTab === "schedule" && (
+            {visibleTab === "schedule" && (
               <SchedulePage
                 employees={employees}
                 settings={settings}
                 syncTick={scheduleSyncTick}
               />
             )}
-            {activeTab === "timeoff" && (
+            {visibleTab === "timeoff" && (
               <TimeOffPage employees={employees} syncTick={timeOffSyncTick} />
             )}
-            {activeTab === "inventory" && <InventoryPage syncTick={inventorySyncTick} />}
-            {activeTab === "settings" && (
+            {visibleTab === "inventory" && <InventoryPage syncTick={inventorySyncTick} />}
+            {visibleTab === "settings" && (
               <SettingsPage
                 employees={employees}
                 settings={settings}

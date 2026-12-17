@@ -18,6 +18,8 @@ interface LayoutProps {
   onToggleTheme: () => void;
   onLock: () => void;
   liveConnected?: boolean;
+  /** Tabs this session may open; defaults to all */
+  tabs?: AppTab[];
   children: React.ReactNode;
 }
 
@@ -35,8 +37,10 @@ export function Layout({
   onToggleTheme,
   onLock,
   liveConnected = false,
+  tabs,
   children,
 }: LayoutProps) {
+  const navItems = tabs ? NAV_ITEMS.filter((item) => tabs.includes(item.id)) : NAV_ITEMS;
   const [online, setOnline] = useState(() => navigator.onLine);
   useEffect(() => {
     const update = () => setOnline(navigator.onLine);
@@ -89,7 +93,7 @@ export function Layout({
 
           {/* Desktop horizontal tabs */}
           <nav className="hidden md:flex items-center gap-1 bg-zinc-100 dark:bg-zinc-900 p-1 rounded-xl border border-zinc-200 dark:border-zinc-800">
-            {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+            {navItems.map(({ id, label, icon: Icon }) => {
               const active = activeTab === id;
               return (
                 <button
@@ -141,8 +145,11 @@ export function Layout({
 
       {/* Mobile bottom tab bar */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 backdrop-blur-md bg-white/95 dark:bg-zinc-950/95 border-t border-zinc-200 dark:border-zinc-800 px-1.5 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
-        <div className="grid grid-cols-4 gap-0.5">
-          {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+        <div
+          className="grid gap-0.5"
+          style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}
+        >
+          {navItems.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
             return (
               <button

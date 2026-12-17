@@ -1,4 +1,5 @@
 import type {
+  SessionRole,
   AppSettings,
   AuthStatus,
   AvailabilityRule,
@@ -81,7 +82,7 @@ export const api = {
   // Auth
   getAuthStatus: () => request<AuthStatus>("/api/auth/status"),
   login: (pattern: number[]) =>
-    request<{ ok: boolean }>("/api/auth/login", {
+    request<{ ok: boolean; role?: SessionRole }>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({ pattern }),
     }),

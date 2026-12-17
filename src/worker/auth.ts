@@ -2,11 +2,18 @@
 // The pattern itself is not stored in the repo. Change it in Settings after the first deploy.
 const DEFAULT_PATTERN_HASH =
   "pbkdf2$100000$bfc0ad0a05de412fe5a9a153cea8042f$8cfc4df8b81b6488a86115c19d79b4966fc3a44f917e32f8c854375e585a134e";
+// PBKDF2 hash of the staff unlock pattern. Staff sessions can only use Booked Off and Stock
+// (including the drinks list); the schedule and settings stay hidden and blocked by the API.
+const STAFF_PATTERN_HASH =
+  "pbkdf2$100000$22d55276e03c5ca2e1bb01ed1f4b3a20$71c8addfeef189207c839da6269d9ea48fd3f2a04fd6a5245b1ebcae94c8ce73";
 const SESSION_COOKIE_NAME = "tansen_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 const PBKDF2_ITERATIONS = 100_000;
 
-export { DEFAULT_PATTERN_HASH, SESSION_COOKIE_NAME, SESSION_TTL_SECONDS };
+export { DEFAULT_PATTERN_HASH, STAFF_PATTERN_HASH, SESSION_COOKIE_NAME, SESSION_TTL_SECONDS };
+
+/** "full" unlocks everything; "staff" only Booked Off and Stock */
+export type SessionRole = "full" | "staff";
 
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -113,31 +120,44 @@ async function hmacSign(secret: string, data: string): Promise<string> {
   return toHex(new Uint8Array(sig));
 }
 
-export async function createSessionToken(secret: string, version: string): Promise<string> {
+export async function createSessionToken(
+  secret: string,
+  version: string,
+  role: SessionRole = "full"
+): Promise<string> {
   const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
   const nonceBytes = new Uint8Array(8);
   crypto.getRandomValues(nonceBytes);
-  const payload = `${version}.${exp}.${toHex(nonceBytes)}`;
+  // Full sessions keep the original 4-part token so devices already unlocked stay signed in
+  const payload =
+    role === "staff"
+      ? `${version}.${exp}.${toHex(nonceBytes)}.staff`
+      : `${version}.${exp}.${toHex(nonceBytes)}`;
   const sig = await hmacSign(secret, payload);
   return `${payload}.${sig}`;
 }
 
+/** Returns the session's role, or null if the token is missing, expired or invalid. */
 export async function verifySessionToken(
   token: string | undefined,
   secret: string,
   expectedVersion: string
-): Promise<boolean> {
-  if (!token) return false;
+): Promise<SessionRole | null> {
+  if (!token) return null;
   const parts = token.split(".");
-  if (parts.length !== 4) return false;
-  const [version, expStr, nonce, sigHex] = parts;
-  if (version !== expectedVersion) return false;
+  let role: SessionRole;
+  if (parts.length === 4) role = "full";
+  else if (parts.length === 5 && parts[3] === "staff") role = "staff";
+  else return null;
+  const [version, expStr] = parts;
+  if (version !== expectedVersion) return null;
   const exp = Number(expStr);
-  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
-  const payload = `${version}.${expStr}.${nonce}`;
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return null;
+  const sigHex = parts[parts.length - 1];
+  const payload = parts.slice(0, -1).join(".");
   const expectedSigHex = await hmacSign(secret, payload);
-  if (sigHex.length !== expectedSigHex.length) return false;
-  return timingSafeEqualBytes(fromHex(sigHex), fromHex(expectedSigHex));
+  if (sigHex.length !== expectedSigHex.length || !/^[0-9a-f]+$/.test(sigHex)) return null;
+  return timingSafeEqualBytes(fromHex(sigHex), fromHex(expectedSigHex)) ? role : null;
 }
 
 export function getClientIp(request: Request): string {

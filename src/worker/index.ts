@@ -22,6 +22,17 @@ function scopeFromPath(path: string): SyncScope | null {
   return null;
 }
 
+/**
+ * Staff sessions get Booked Off and Stock (including the drinks list) only. They can read the
+ * employee list and settings because those pages and the app shell need them, but never write them.
+ */
+function staffMayAccess(method: string, path: string): boolean {
+  if (path === "/api/sync") return true;
+  if (path.startsWith("/api/time-off") || path.startsWith("/api/inventory")) return true;
+  if (method === "GET" && (path === "/api/employees" || path === "/api/settings")) return true;
+  return false;
+}
+
 // Security & no-index headers on all API responses (skip 101 WebSocket upgrades)
 app.use("*", async (c, next) => {
   await next();
@@ -55,9 +66,12 @@ app.use("/api/*", async (c, next) => {
       500
     );
   }
-  const ok = await verifySessionToken(cookie, secret, version);
-  if (!ok) {
+  const role = await verifySessionToken(cookie, secret, version);
+  if (!role) {
     return c.json({ error: "Unauthorized" }, 401);
+  }
+  if (role === "staff" && !staffMayAccess(c.req.method, c.req.path)) {
+    return c.json({ error: "Not available with this pattern." }, 403);
   }
   await next();
 

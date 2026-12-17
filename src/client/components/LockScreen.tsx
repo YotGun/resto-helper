@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Lock, Moon, Sun, ShieldCheck } from "lucide-react";
 import { api, ApiError } from "../api";
 import { PatternLock } from "./PatternLock";
+import type { SessionRole } from "../types";
 
 interface LockScreenProps {
-  onUnlocked: () => void;
+  onUnlocked: (role: SessionRole) => void;
   theme: "dark" | "light";
   onToggleTheme: () => void;
 }
@@ -36,9 +37,10 @@ export function LockScreen({ onUnlocked, theme, onToggleTheme }: LockScreenProps
       setBusy(true);
       setErrorMsg("");
       try {
-        await api.login(pattern);
+        const res = await api.login(pattern);
+        const role: SessionRole = res.role === "staff" ? "staff" : "full";
         setStatus("success");
-        setTimeout(() => onUnlocked(), 250);
+        setTimeout(() => onUnlocked(role), 250);
       } catch (err) {
         setStatus("error");
         if (err instanceof ApiError) {
